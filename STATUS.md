@@ -409,6 +409,34 @@ The old redirect was saved from that by the `BranchData` it signalled; the
 buffer signals none, because not redirecting the front end is the whole point.
 The replay has to end the cycle's decoding itself.
 
+**And a second one, found 2026-11-21 (fixed the same day).** The replay path
+had a sibling of that bug, four weeks in the tree and reachable only from a
+particular micro-state. `fetchEngineRedirect` asked the fetch engine
+`fetchRedirect(next_pc)` with `next_pc` being `fetch_info.pc` itself -- the
+label the next instruction decoded from the input line will carry -- and the
+engine wrote `LS` into it as its answer. On the fetch-every-trip path that is
+the redirect; on the replay path the function returns early, no redirect is
+signalled and the line at `LE` is deliberately kept, so the label was moved and
+the bytes were not. It did no harm as long as the replay ended by a squash from
+Execute (the usual case: fetch runs ahead, emits trips the architectural LC
+will not honour, and the real exit comes back as a badly predicted branch,
+which dumps the input and re-derives the PC from the new line). It did harm
+when the replay ended on its own -- `fetchRedirect` saying no because commit
+had caught up and the architectural LC was already spent -- because decoding
+then resumed on the bytes at `LE` with labels counting from `LS`. The committed
+stream carried PCs `LE - LS` bytes too low, invisible to Execute (nothing
+compares a PC label with the bytes it labels), until the first PC-relative
+branch in it landed `LE - LS` bytes short. In TSVC2 under `LVX_CPU=minor` that
+was `set_1d_array`'s 16x-unrolled initialisation loop: its drain chain's exit
+`cb.deqz` jumped 448 bytes short back into the chain, which ran twice,
+stored the pipelined values at shifted indices, never stored `a[31999]`, and
+`s3112` summed the previous test's value there -- a one-element MISMATCH that
+only showed with the whole suite's warm-up in front of it, that the same ELF
+on `atomic` does not have, and that cost two days of bisecting a compiler bug
+that did not exist (`lvx-csw/docs/cms-foundations.md`, 7tricies.241-.246).
+The engine is now asked on a clone, and `fetch_info.pc` moves only when the
+front end is actually redirected.
+
 ### Loads and stores now go through the load/store queue
 
 Which is what the split was for. A load or store syllable is an `isMemRef()`

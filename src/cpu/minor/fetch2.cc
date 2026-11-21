@@ -243,7 +243,24 @@ Fetch2::fetchEngineRedirect(MinorDynInstPtr inst, PCStateBase &next_pc,
     Fetch2ThreadInfo &thread = fetchInfo[inst->id.threadId];
 
     auto *isa = cpu.getContext(inst->id.threadId)->getIsaPtr();
-    if (!isa->fetchRedirect(next_pc))
+
+    /* Ask on a copy. `next_pc' is fetch_info.pc, the label the next
+     *  instruction decoded out of the input line will carry, and the fetch
+     *  engine's answer is a *proposal* until this function decides to
+     *  redirect the front end. The replay path below does not: the body
+     *  comes out of the loop buffer and the line at `le' is kept for when
+     *  the loop ends. Until 2026-11-21 fetchRedirect() wrote `ls' straight
+     *  into fetch_info.pc on that path too, so when a replay ended on its
+     *  own (the architectural LC already spent -- fetch had caught up with
+     *  commit, which is why the symptom needed a particular micro-state)
+     *  decoding resumed on the bytes at `le' with labels counting from `ls'.
+     *  The committed stream then carried PCs `le - ls' bytes too low, and the
+     *  first PC-relative branch in it landed `le - ls' bytes short: TSVC2's
+     *  s3112 re-ran the drain of set_1d_array's unrolled loop, never stored
+     *  a[31999], and summed the previous test's value there
+     *  (lvx-csw docs/cms-foundations.md, 7tricies.246). */
+    std::unique_ptr<PCStateBase> target(next_pc.clone());
+    if (!isa->fetchRedirect(*target))
         return;
 
     /* Exactly what a taken prediction does, and deliberately so: fetch
@@ -254,7 +271,7 @@ Fetch2::fetchEngineRedirect(MinorDynInstPtr inst, PCStateBase &next_pc,
      *  front end and cost a full refill, which for a hardware loop is a cost
      *  the machine does not have. */
     inst->predictedTaken = true;
-    set(inst->predictedTarget, next_pc);
+    set(inst->predictedTarget, *target);
 
     /* The body of this loop is what the prefetch buffer is for. If one is
      * held for this very loop, the next trip comes from there and the front
@@ -262,7 +279,7 @@ Fetch2::fetchEngineRedirect(MinorDynInstPtr inst, PCStateBase &next_pc,
      * drains and the trip costs its bundles. Otherwise start capturing it;
      * the redirect below brings fetch back to `ls', where capture begins. */
     auto &lb = thread.loopBuffer;
-    const Addr ls = next_pc.instAddr();
+    const Addr ls = target->instAddr();
     const Addr le = inst->pc->instAddr() + inst->staticInst->size();
 
     if (lb.ls == ls && lb.le == le) {
@@ -277,7 +294,9 @@ Fetch2::fetchEngineRedirect(MinorDynInstPtr inst, PCStateBase &next_pc,
         if (lb.valid) {
             /* From here the body comes out of the buffer and the front end
              * is not redirected at all, so nothing drains and a trip costs
-             * its bundles. */
+             * its bundles. fetch_info.pc stays at `le', in step with the
+             * input line, which is where decoding resumes when the replay
+             * ends (replayLoopBuffer). */
             lb.replaying = true;
             lb.index = 0;
             return;
@@ -290,6 +309,9 @@ Fetch2::fetchEngineRedirect(MinorDynInstPtr inst, PCStateBase &next_pc,
     lb.capturing = true;
     lb.id = inst->id;
 
+    /* The redirect proper: only now does the next label move to `ls', and
+     *  the front end moves with it. */
+    next_pc.update(*target);
     thread.expectedStreamSeqNum = inst->id.streamSeqNum;
     branch = BranchData(BranchData::BranchPrediction, inst->id.threadId,
         inst->id.streamSeqNum, thread.predictionSeqNum + 1, next_pc, inst);

@@ -436,6 +436,8 @@ on `atomic` does not have, and that cost two days of bisecting a compiler bug
 that did not exist (`lvx-csw/docs/cms-foundations.md`, 7tricies.241-.246).
 The engine is now asked on a clone, and `fetch_info.pc` moves only when the
 front end is actually redirected.
+Verified on the rebuilt binaries (2026-11-22): the same TSVC2 ELF gives 151
+rows identical between `atomic` and `minor`, `s3112` included.
 
 ### Loads and stores now go through the load/store queue
 

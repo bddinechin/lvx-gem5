@@ -1679,6 +1679,17 @@ Execute::issueBundleMemSiblings(ThreadID thread_id)
     if (head->pc->microPC() == 0 && !head->inLSQ)
         return;
 
+    /* Nor may a sibling overtake a head that is itself a memory micro-op
+     *  still to be sent.  The LSQ answers in the order it was sent to, and
+     *  the head commits first: a younger load sent ahead of it sits at the
+     *  front of the transfers queue waiting to commit, the head's response
+     *  sits behind it, and neither ever moves.  A bundle of four ALU
+     *  syllables and two loads -- the shape the AUX decoupling made legal --
+     *  has its loads as micro-ops 4 and 5, so the head is part-way through
+     *  the macro-op and the test above lets the scan run. */
+    if (head->isMemRef() && !head->inLSQ)
+        return;
+
     const Addr base = head->pc->instAddr();
     const Cycles now = cpu.curCycle();
 

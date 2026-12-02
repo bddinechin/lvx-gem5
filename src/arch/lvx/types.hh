@@ -27,7 +27,7 @@ typedef uint32_t MachInst;
 // LVX_MAXSYLLABLES == 3 (see include/opcode/lvx.h in lvx-binutils).
 inline constexpr unsigned MaxInstSyllables = 3;
 
-// The ten issue slots: BCU0 BCU1 ALU0 ALU1 LSU0 LSU1 EXT0 EXT1 EXT2 EXT3.
+// The ten issue slots: BCU0 BCU1 ALU0 ALU1 AUX0 AUX1 LSU0 LSU1 EXT0 EXT1.
 // LVX_MAXBUNDLEISSUE in lvx-binutils include/opcode/lvx.h, and the count the
 // Exu enum in static_inst.cc enumerates -- a static_assert there ties the two
 // together so they cannot drift. The description's own count is generated

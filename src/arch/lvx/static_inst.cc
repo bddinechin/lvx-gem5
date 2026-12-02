@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <sstream>
+#include <vector>
 
 #include <type_traits>
 
@@ -44,11 +45,120 @@ namespace
 enum Steering { Steer_BCU = 0, Steer_LSU = 1, Steer_EXT = 2, Steer_ALU = 3 };
 
 // Issue slots, in bundle dispatch / binary order.
+//
+// The two auxiliary ALUs sit between the main ALUs and the LSUs: since the IMMX
+// regrouping the third and fourth TINY slots are AUX0 and AUX1 rather than the
+// two LSUs, and EXT is two slots rather than four.
+//
+// This order is the one everything else derives from.  `activate' -- the eight
+// bits a GUARD or MASK prefix names its units with -- numbers slots from here,
+// bit b being EXU_ALU0 + b, and being eight bits wide is exactly why there are
+// eight predicable slots and so why EXT narrowed from four to two.  The IMMX
+// tag groups the same order in pairs: tag t names the pair starting at
+// EXU_ALU0 + 2*t, so ALU is tag 0, AUX 1, LSU 2 and EXT 3.
 enum Exu
 {
-    EXU_BCU0, EXU_BCU1, EXU_ALU0, EXU_ALU1, EXU_LSU0, EXU_LSU1,
-    EXU_EXT0, EXU_EXT1, EXU_EXT2, EXU_EXT3, EXU__
+    EXU_BCU0, EXU_BCU1, EXU_ALU0, EXU_ALU1, EXU_AUX0, EXU_AUX1,
+    EXU_LSU0, EXU_LSU1, EXU_EXT0, EXU_EXT1, EXU__
 };
+
+// The first slot of the pair an IMMX tag names.
+inline Exu immxTagExu0(unsigned tag) { return (Exu)(EXU_ALU0 + (tag << 1)); }
+
+// Which Opcodes have no extended form, generated from the description by
+// BE/GEM5/BIN/immx-capacity.pl.
+//
+// The ISS picks its decoder by the instruction's syllable count, so it has to
+// know from the main syllable alone how many extensions that instruction may
+// carry -- before it has an Opcode to ask.  Binutils resolves the same
+// circularity with LVX_OPCODE_FLAG_NOIMMX, which gas reads off the opcode it
+// just assembled; BE/GEM5's Opcode.def has no flags field, so the same bit is
+// generated here, indexed by the Opcode enum.
+//
+// Decode_Decoding_simple on the main syllable alone is the inverse of
+// one-syllable encoding, so it names the very opcode gas read the flag from --
+// no table order comes into it, which is what a mask/match scan could not
+// promise (see the generator's header).
+const std::vector<bool> &
+immxNoExtendTable()
+{
+    static const std::vector<bool> table = [] {
+        static const unsigned ids[] = {
+#define ImmxNoExtend(OPCODE) (unsigned)OPCODE,
+#include "arch/lvx/generated/immx_capacity.inc"
+        };
+        std::vector<bool> t((size_t)Opcode__NUM, false);
+        for (unsigned id : ids)
+            if (id < (unsigned)Opcode__NUM)
+                t[id] = true;
+        return t;
+    }();
+    return table;
+}
+
+// How many extension syllables the instruction at this main syllable carries,
+// which is 0 or exactly its capacity and never anything between: an
+// instruction holding an s10 immediate takes either none or two (10 + 27 + 27
+// is exactly 64), one without takes either none or one.  The s10 bit is read
+// out of the syllable, as in binutils' lvx_immx_capacity.
+unsigned
+immxCapacity(uint32_t syll)
+{
+    uint32_t words[MaxInstSyllables] = { syll };
+    Opcode op = Decode_Decoding_simple(words);
+
+    if (op != Opcode__UNDEF && (unsigned)op < (unsigned)Opcode__NUM
+        && immxNoExtendTable()[op])
+        return 0;
+
+    switch ((syll >> 29) & 0x3) {
+      case 1:  /* LSU */
+        return ((syll >> 17) & 1) ? 1 : 2;
+      case 3:  /* ALU */
+        return (((syll >> 28) & 1) == 0 && ((syll >> 17) & 1) == 0) ? 2 : 1;
+      default:
+        return 1;
+    }
+}
+
+// An instruction of capacity CAP may carry N extensions.
+inline bool
+immxAdmissible(unsigned n, unsigned cap)
+{
+    return n == 0 || (n == cap && n > 0);
+}
+
+// Decode MAIN with N extension syllables and say whether it is an instruction
+// at all.
+//
+// This is what the ISS has that the disassembler's capacity scan only
+// approximates: the generated decoders ARE the encoding's inverse, one per
+// syllable count, so a split that decodes is a split the encoding admits.  The
+// capacity above is a FUNCTION OF THE MAIN SYLLABLE ALONE and cannot always be
+// exact, because two formats may pin disjoint bits and so both match one word
+// -- lvx-2's FLOATWQ (one syllable) and FCOMPNWQ's s032 form (two) are such a
+// pair, and binutils resolves them by the order of its opcode table, which is
+// a convention rather than a fact about the encoding.  So the capacity
+// proposes and this disposes.
+bool
+immxDecodes(uint32_t main, const uint32_t *immx, unsigned n)
+{
+    uint32_t words[MaxInstSyllables] = { main };
+
+    if (n >= MaxInstSyllables)
+        return false;
+
+    for (unsigned j = 0; j < n; j++)
+        words[1 + j] = immx[j];
+
+    Opcode op;
+    switch (n + 1) {
+      case 1:  op = Decode_Decoding_simple(words); break;
+      case 2:  op = Decode_Decoding_double(words); break;
+      default: op = Decode_Decoding_triple(words); break;
+    }
+    return op != Opcode__UNDEF;
+}
 
 // This enum and types.hh's MaxBundleIssue are the same ten issue slots counted
 // twice.  MaxBundleSyllables is derived from that count, so letting them drift
@@ -80,10 +190,15 @@ struct IssuedInsn
 // Split a fetched bundle into its constituent instructions and decode each.
 // Mirrors binutils' lvx_1_steer_bundle_insns (opcodes/lvx-dis.c): walk the
 // syllables in binary order, assign main syllables to issue slots by steering
-// (ALU overflow spills into the LSU slots — the TINY ops), and attach IMMX
-// syllables (steering 0, beyond the leading BCU pair) to their target ALU/LSU
+// (ALU overflow spills into the AUX slots — the TINY ops), and attach IMMX
+// syllables (steering 0, beyond the leading BCU pair) to their target
 // instruction by tag; a steering-0 tag-0 syllable right after a lone BCU is
 // that branch's offset extension. Instructions are then emitted in issue order.
+//
+// The tag names a GROUP of two slots, not one slot, so an extension cannot be
+// attributed during the walk: it needs both of the group's main syllables and
+// the second may not have been seen yet. Each group's run is buffered in
+// arrival order and split afterwards.
 LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
     // Placeholder OpClass; setUpRegs() overrides it per bundle to the latency
     // bucket derived from the MDS pipeline stages (see there). IntAluOp here so
@@ -114,7 +229,12 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
     }
 
     IssuedInsn issued[EXU__];
-    unsigned bcuInuse = 0, aluInuse = 0, lsuInuse = 0, extInuse = 0;
+    unsigned bcuInuse = 0, aluInuse = 0, auxInuse = 0, lsuInuse = 0;
+    unsigned extInuse = 0;
+
+    // A tagged run, buffered in arrival order per group, split after the walk.
+    uint32_t groupImmx[4][4];
+    unsigned groupCount[4] = { 0, 0, 0, 0 };
 
     auto assign = [&](Exu exu, uint32_t syll, unsigned index) {
         issued[exu].opcode = syll;
@@ -140,13 +260,12 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                     flags[IsControl] = true;
                 }
                 bcuInuse++;
-            } else {                             // IMMX for an ALU/LSU insn
-                Exu tgt = (Exu)(EXU_ALU0 + exuTag(syll));
-                IssuedInsn &ins = issued[tgt];
-                if (ins.immxCount < 2) {
-                    ins.immx[ins.immxCount++] = syll;
-                    ins.nsyll++;
-                }
+            } else {                             // IMMX for a tagged group
+                unsigned tag = exuTag(syll);
+                panic_if(groupCount[tag] >= 4,
+                         "LVX bundle has too many IMMX syllables tagged %u",
+                         tag);
+                groupImmx[tag][groupCount[tag]++] = syll;
             }
             // IsControl marks a bundle holding a BCU *instruction*, and only
             // that: steering 0 is also how an IMMX extension syllable for an
@@ -158,11 +277,14 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
             // claim it can.
             break;
 
-          case Steer_ALU:                        // ALU spills ALU0,ALU1,LSU0,LSU1
+          // An ALU-steered instruction past the two main ALUs issues on an
+          // auxiliary ALU, not on an LSU: the third and fourth TINY slots are
+          // AUX0 and AUX1 since the decoupling.
+          case Steer_ALU:                        // ALU spills ALU0,ALU1,AUX0,AUX1
             if (aluInuse == 0)       assign(EXU_ALU0, syll, i), aluInuse++;
             else if (aluInuse == 1)  assign(EXU_ALU1, syll, i), aluInuse++;
-            else if (lsuInuse == 0)  assign(EXU_LSU0, syll, i), lsuInuse++;
-            else if (lsuInuse == 1)  assign(EXU_LSU1, syll, i), lsuInuse++;
+            else if (auxInuse == 0)  assign(EXU_AUX0, syll, i), auxInuse++;
+            else if (auxInuse == 1)  assign(EXU_AUX1, syll, i), auxInuse++;
             break;
 
           case Steer_LSU:
@@ -170,12 +292,84 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
             else if (lsuInuse == 1)  assign(EXU_LSU1, syll, i), lsuInuse++;
             break;
 
+          // EXT is two slots since the IMMX regrouping: `activate' has eight
+          // bits and ten predicable slots do not fit, and the cut forbids
+          // nothing -- every EXT-class opcode reserves MISC or AUXW, both of
+          // availability 2, so two was already the ceiling.
           case Steer_EXT:
-            if (extInuse < 4) assign((Exu)(EXU_EXT0 + extInuse), syll, i), extInuse++;
+            if (extInuse < 2) assign((Exu)(EXU_EXT0 + extInuse), syll, i), extInuse++;
             break;
         }
         if (!parallelBit(syll))
             break;
+    }
+
+    // Attribute each group's tagged run to the group's two slots.
+    //
+    // The first slot takes as many as it can, which is what an in-order
+    // consumer does and what agrees with the pins -- FULL to ALU0 and LSU0 to
+    // its own slot are both pins to a group's FIRST slot.  With the admissible
+    // counts being {0}, {0,1} or {0,2} and never {0,1,2}, descending over the
+    // first slot's admissible values and taking the first whose remainder is
+    // admissible for the second leaves at most two candidates, and a capacity
+    // of 0 eliminates one.
+    //
+    // Then each candidate is put to the decoders, which settle what a capacity
+    // read off the main syllable cannot always settle -- see immxDecodes.
+    for (unsigned tag = 0; tag < 4; tag++) {
+        unsigned r = groupCount[tag];
+        if (r == 0)
+            continue;
+
+        IssuedInsn *slot[2] = { &issued[immxTagExu0(tag)],
+                                &issued[immxTagExu0(tag) + 1] };
+        unsigned cap[2];
+        int n0 = -1;
+
+        for (int k = 0; k < 2; k++)
+            cap[k] = slot[k]->nsyll ? immxCapacity(slot[k]->opcode) : 0;
+
+        // Two passes: the capacity's own answer first, so the reading agrees
+        // with the one gas laid out and the disassembler reports, then every
+        // remaining split -- which is what rescues the main syllables whose
+        // capacity cannot be read off them exactly (see immxDecodes).
+        for (int pass = 0; pass < 2 && n0 < 0; pass++)
+            for (int t = (int)r; t >= 0; t--) {
+                unsigned a = (unsigned)t, b = r - (unsigned)t;
+
+                if (a > 2 || b > 2)
+                    continue;
+                if ((slot[0]->nsyll == 0 && a) || (slot[1]->nsyll == 0 && b))
+                    continue;
+                if (pass == 0
+                    && (!immxAdmissible(a, cap[0]) || !immxAdmissible(b, cap[1])))
+                    continue;
+                // An empty slot has nothing to decode, and its `opcode' is
+                // zero rather than a syllable, so it must not be asked.
+                if (slot[0]->nsyll
+                    && !immxDecodes(slot[0]->opcode, &groupImmx[tag][0], a))
+                    continue;
+                if (slot[1]->nsyll
+                    && !immxDecodes(slot[1]->opcode, &groupImmx[tag][a], b))
+                    continue;
+
+                n0 = t;
+                break;
+            }
+
+        panic_if(n0 < 0,
+                 "LVX bundle: IMMX run of %u tagged %u does not split between "
+                 "the group's slots (capacities %u, %u)",
+                 r, tag, cap[0], cap[1]);
+
+        unsigned at = 0;
+        for (int k = 0; k < 2; k++) {
+            unsigned n = k == 0 ? (unsigned)n0 : r - (unsigned)n0;
+            for (unsigned j = 0; j < n; j++, at++)
+                slot[k]->immx[j] = groupImmx[tag][at];
+            slot[k]->immxCount = n;
+            slot[k]->nsyll += n;
+        }
     }
 
     // Emit instructions in issue order; assemble each one's syllable buffer

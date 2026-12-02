@@ -149,6 +149,15 @@ class LvxStaticInst : public StaticInst
     unsigned char microOrder[MaxBundleIssue] = {};
     mutable StaticInstPtr microops[MaxBundleIssue];
 
+    // Why the bundle's IMMX syllables could not be attributed, or empty.
+    //
+    // Not a panic in the constructor: a pipelined CPU decodes bytes it never
+    // executes -- Minor's fetch runs down the wrong path and into data -- and
+    // those bytes need not be a bundle at all. So the decoder says what it
+    // found and the panic waits for prepareMicro, where only a bundle that
+    // really executes reaches it.
+    std::string malformed;
+
     void buildMicroOrder();
 
   public:

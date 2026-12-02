@@ -262,10 +262,11 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                 bcuInuse++;
             } else {                             // IMMX for a tagged group
                 unsigned tag = exuTag(syll);
-                panic_if(groupCount[tag] >= 4,
-                         "LVX bundle has too many IMMX syllables tagged %u",
-                         tag);
-                groupImmx[tag][groupCount[tag]++] = syll;
+                if (groupCount[tag] < 4)
+                    groupImmx[tag][groupCount[tag]++] = syll;
+                else if (malformed.empty())
+                    malformed = csprintf("too many IMMX syllables tagged %u",
+                                         tag);
             }
             // IsControl marks a bundle holding a BCU *instruction*, and only
             // that: steering 0 is also how an IMMX extension syllable for an
@@ -357,10 +358,16 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                 break;
             }
 
-        panic_if(n0 < 0,
-                 "LVX bundle: IMMX run of %u tagged %u does not split between "
-                 "the group's slots (capacities %u, %u)",
-                 r, tag, cap[0], cap[1]);
+        // Bytes that are no bundle: say so for prepareMicro, and attribute
+        // nothing, so the slots decode as their main syllables alone.
+        if (n0 < 0) {
+            if (malformed.empty())
+                malformed = csprintf("IMMX run of %u tagged %u does not split "
+                                     "between the group's slots "
+                                     "(capacities %u, %u)",
+                                     r, tag, cap[0], cap[1]);
+            continue;
+        }
 
         unsigned at = 0;
         for (int k = 0; k < 2; k++) {
@@ -725,6 +732,10 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
     ThreadContext *tc = xc->tcBase();
     BundleExec &be = static_cast<ISA *>(tc->getIsaPtr())->bundleExec();
     const Addr base = xc->pcState().instAddr();
+
+    // Decoded without complaint, because the decoder cannot know whether
+    // these bytes will run; they are about to.
+    panic_if(!malformed.empty(), "LVX bundle at %#x: %s", base, malformed);
 
     if (mi == 0) {
         const Addr fallThrough = base + bundleBytes;

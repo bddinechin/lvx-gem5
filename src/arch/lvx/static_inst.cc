@@ -1034,6 +1034,19 @@ LvxMicroInst::LvxMicroInst(const char *mnem, StaticInstPtr macroop,
                        ? lvx_reg_deps[si.opcode].mem : LVX_MEM_NONE;
     flags[IsLoad]  = lsq && (mem == LVX_MEM_LOAD);
     flags[IsStore] = lsq && (mem == LVX_MEM_STORE);
+    // An access that keeps the functional path reaches memory at commit,
+    // beside the LSQ rather than through it, so Minor must be told to order
+    // it: a full barrier holds every younger memory reference back until it
+    // has committed (a younger load sent early would read memory before the
+    // atomic wrote it), and Execute::commitInst holds the barrier itself until
+    // the LSQ has drained (an older store still in the store buffer would be
+    // missed by its read, then land on top of its write). Without it an
+    // atomic's answer depended on the schedule around it. The simple CPUs
+    // ignore the flags.
+    if (!lsq && mem != LVX_MEM_NONE) {
+        flags[IsReadBarrier] = true;
+        flags[IsWriteBarrier] = true;
+    }
 
     RegLists lists;
     // The head carries the *bundle's* sources, so a bundle cannot stall

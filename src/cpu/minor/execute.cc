@@ -1166,6 +1166,18 @@ Execute::commitInst(MinorDynInstPtr inst, bool early_memory_issue,
             " there isn't space in the store buffer\n", *inst);
 
         completed_inst = false;
+    } else if (inst->isInst() && inst->staticInst->isFullMemBarrier() &&
+        !lsq.isDrained())
+    {
+        /* A barrier that is not a memory reference may still access memory
+         *  when it executes -- an LVX atomic does, functionally, beside the
+         *  LSQ -- so it waits until every older access has left the LSQ and
+         *  the store buffer.  Nothing younger can be in there: the barrier
+         *  has held younger references back since it issued.  */
+        DPRINTF(MinorExecute, "Can't commit barrier inst: %s yet as the"
+            " LSQ has not drained\n", *inst);
+
+        completed_inst = false;
     } else if (inst->isInst() && inst->staticInst->isQuiesce()
             && !branch.isBubble()){
         /* This instruction can suspend, need to be able to communicate

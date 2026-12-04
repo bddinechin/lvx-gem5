@@ -628,6 +628,28 @@ writesMem(unsigned opcode)
     return m == LVX_MEM_STORE || m == LVX_MEM_ATOMIC;
 }
 
+// Does this syllable hand control to the host -- `scall', or `ecall' in RISC-V
+// mode? The SE-mode system call reads and writes guest memory itself (a
+// write(2) reads its buffer), so to MinorCPU it is a memory access outside the
+// LSQ, exactly as an atomic is. The description has no flag for it, so it is
+// read off the mnemonic; a switch, because Opcode.def's order is not promised
+// to be the enum's.
+bool
+entersHost(unsigned opcode)
+{
+    switch (opcode) {
+#define MNEMONIC(s) s
+#define Opcode(ID, SCH, DC, CW, OPS, INC, MN, SY, AA)                    \
+      case Opcode_##ID:                                                  \
+        return std::strcmp(MN, "scall") == 0 || std::strcmp(MN, "ecall") == 0;
+#include "arch/lvx/generated/Opcode.def"
+#undef Opcode
+#undef MNEMONIC
+      default:
+        return false;
+    }
+}
+
 bool isBcuSlot(unsigned exu) { return exu == EXU_BCU0 || exu == EXU_BCU1; }
 
 // Does this syllable transfer control -- i.e. write NPC? Not a question
@@ -1041,9 +1063,11 @@ LvxMicroInst::LvxMicroInst(const char *mnem, StaticInstPtr macroop,
     // atomic wrote it), and Execute::commitInst holds the barrier itself until
     // the LSQ has drained (an older store still in the store buffer would be
     // missed by its read, then land on top of its write). Without it an
-    // atomic's answer depended on the schedule around it. The simple CPUs
-    // ignore the flags.
-    if (!lsq && mem != LVX_MEM_NONE) {
+    // atomic's answer depended on the schedule around it. A system call is
+    // the same case -- the host reads the guest's buffer at commit -- and
+    // without it a write(2) printed a digit its last store had not yet
+    // delivered. The simple CPUs ignore the flags.
+    if ((!lsq && mem != LVX_MEM_NONE) || entersHost(si.opcode)) {
         flags[IsReadBarrier] = true;
         flags[IsWriteBarrier] = true;
     }

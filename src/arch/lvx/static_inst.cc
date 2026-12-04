@@ -242,6 +242,15 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
         issued[exu].opcodeIndex = index;
     };
 
+    // A main syllable past its steering class's slots has nowhere to issue.
+    // gas refuses such a bundle, so only hand-made bytes reach here; they
+    // used to be dropped without a word -- the instruction simply never ran.
+    auto overflow = [&](const char *cls, unsigned slots, unsigned index) {
+        if (malformed.empty())
+            malformed = csprintf("syllable %u is a main %s syllable past the "
+                                 "%u %s slots", index, cls, slots, cls);
+    };
+
     for (unsigned i = 0; i < emi.nsyll; i++) {
         uint32_t syll = emi.syllables[i];
         switch (steering(syll)) {
@@ -286,11 +295,13 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
             else if (aluInuse == 1)  assign(EXU_ALU1, syll, i), aluInuse++;
             else if (auxInuse == 0)  assign(EXU_AUX0, syll, i), auxInuse++;
             else if (auxInuse == 1)  assign(EXU_AUX1, syll, i), auxInuse++;
+            else overflow("ALU", 4, i);
             break;
 
           case Steer_LSU:
             if (lsuInuse == 0)       assign(EXU_LSU0, syll, i), lsuInuse++;
             else if (lsuInuse == 1)  assign(EXU_LSU1, syll, i), lsuInuse++;
+            else overflow("LSU", 2, i);
             break;
 
           // EXT is two slots since the IMMX regrouping: `activate' has eight
@@ -299,6 +310,7 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
           // availability 2, so two was already the ceiling.
           case Steer_EXT:
             if (extInuse < 2) assign((Exu)(EXU_EXT0 + extInuse), syll, i), extInuse++;
+            else overflow("EXT", 2, i);
             break;
         }
         if (!parallelBit(syll))

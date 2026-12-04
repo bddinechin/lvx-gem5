@@ -7,7 +7,7 @@
 # 2026-10-29 only the LoadedAt half reached the ISS, as the functional unit's
 # latency. So a `.u' load was charged fifteen cycles for a round trip past the
 # first level and then served by it -- and it allocated, evicting the lines it
-# exists to spare. The handoff's issue 2.
+# exists to spare. Raised by lvx-mlir's first `minor' measurement, 2026-10-21.
 #
 # Two things are asserted, and the second is why this is not just a counter
 # test. `.u' is not uncacheable: the bypass path snoops the L1, so an uncached

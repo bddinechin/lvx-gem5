@@ -68,7 +68,7 @@ system.membus = SystemXBar()
 # The atomic CPU needs none (atomic memory has no timing).
 class _L1(Cache):
     # 8-way, so 32kB of 64-byte lines is 64 sets. Replacement is gem5's
-    # default LRU; there is no L2 and no prefetcher.
+    # default LRU; there is no prefetcher.
     assoc = 8
     tag_latency = 1
     data_latency = 1

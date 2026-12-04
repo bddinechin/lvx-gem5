@@ -60,8 +60,8 @@
 > 13, atomic RMW 15. Which is the whole argument for the generated enum: the
 > code did not have to change, only this prose, which is not generated.)
 >
-> **Three corrections since, all 2026-10-16** (see
-> `../../docs/handoff-mds-load-variants.md`):
+> **Three corrections since, all 2026-10-16** (the description side is
+> `Modifier.yml`'s `LoadedAt` and `Processor.yml`'s `minTaken`, in lvx-mds):
 >
 > - **The GPR tuples are tracked.** `reg-operands.pl` modelled only `GPR` and
 >   `SFR`, so an operand in `PGR` (an aligned pair) or `QGR` (an aligned quad)

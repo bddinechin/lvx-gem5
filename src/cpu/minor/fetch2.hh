@@ -166,7 +166,8 @@ class Fetch2 : public Named
          *  floors a trip at about four cycles whatever the body's length, and
          *  a body spanning two fetch lines costs two cycles more again. Both
          *  were measured, and together they cost a software-pipelined kernel
-         *  its whole gain (lvx-csw/docs/handoff-iss-lvx-mlir-findings.md).
+         *  its whole gain (STATUS.md, "The hardware loop's prefetch buffer
+         *  is modelled").
          *
          *  So the body is captured on one trip and emitted from here on the
          *  rest, with no redirect and no line fetch: Fetch2 simply keeps

@@ -18,8 +18,8 @@
 #
 # Together those cost lvx-mlir's software-pipelined VEC=4 `mymma' its entire
 # gain: 6.03 cycles a trip against its scheduler's 4, so pipelining it looked
-# worthless (docs/handoff-iss-lvx-mlir-findings.md, issues 1 and 4 -- they are
-# one bug). Aligning the body by hand recovered it exactly, 3.97.
+# worthless (STATUS.md, "The hardware loop's prefetch buffer is modelled";
+# lvx-csw validation/iss-kernels/ reproduces it). Aligning the body by hand recovered it exactly, 3.97.
 #
 # Env: LVX_TOOLCHAIN_BIN  GEM5
 #

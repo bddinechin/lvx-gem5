@@ -178,8 +178,8 @@ before — see `docs/register-buffer-deps.md`, *Implementing a load shadow*,
 for why two other candidate fixes do not work.
 
 Three timing defects were fixed on 2026-10-16 and one named, all in
-`docs/register-buffer-deps.md` and
-`../docs/handoff-mds-load-variants.md`; `tests/lvx/diff/check_timing.sh`
+`docs/register-buffer-deps.md` (the description side: `Written.<member>.<cycle>`
+in `lvx-mds/MDS/DOC/MDD.dtd`, `Opcode@timing`); `tests/lvx/diff/check_timing.sh`
 pins what was fixed. Fixed: the **GPR tuples** `PGR`/`QGR` were untracked, so
 599 lvx_2 opcodes — `lq`, `lo` and every packed SIMD result — had no
 destination register and therefore no latency; an **uncached load** (`ld.u`,
@@ -375,9 +375,28 @@ the body every trip, and paid for that twice:
 
 Together they cost lvx-mlir's software-pipelined VEC=4 `mymma` its entire
 gain: 6.03 cycles a trip against the 4 its scheduler had planned, so
-pipelining that kernel looked worthless
-(`../docs/handoff-iss-lvx-mlir-findings.md`, issues 1 and 4 -- they are one
-bug, and the second is the cause of the first).
+pipelining that kernel looked worthless (`../lvx-mlir/docs/SoftwarePipelining.md`
+§11, "On the ISS, 2026-10-21"). lvx-mlir reported two symptoms -- that 6, and
+two VEC=8 bodies identical instruction for instruction measuring 0.73 a trip
+apart -- and they were one bug, the second the cause of the first.
+
+**It was not a latency, though the commit trace said it was.** On lvx-gem5
+`2c12fd73c4` an `Exec` trace of that loop (four bundles: `splatwq`; `lwz`;
+`ffmawq`; `lq`) committed the `ffmawq` bundle 4 cycles after the `lwz` bundle,
+every trip. Every edge into it was exactly tight against the description
+(accumulator 4, from `ffmawq`'s `%3: Read.1;Written.5`; `lq` and `lwz` 3;
+`splatwq` 2), so any one of them running two cycles long would also have given
+6. The suspects were, in order: `splatwq`'s pair result; `lq`'s pair result,
+in the LSQ since 2026-10-20; the accumulator's read/write stages; and two
+loads in flight around an FP operation. VEC=8 argued against the accumulator:
+it loads its broadcast with `lwso` instead of `splatwq`, its `ffmawq` chain is
+five apart, and it did not stall. None of the four was the cause. Read off the
+functional units, each edge was charged what the description says (`lwz`->E3=3,
+`ffmawq`->E4=4, `lq`->E3=3), and the four bundles issued one per cycle. The two
+lost cycles fell between the last bundle of one trip and the first of the
+next, with nothing to issue. A fetch bubble appears in commit ticks on
+whichever bundle commits next. Issue times (`MinorExecute`) are what separate
+a fetch bubble from a dependence stall.
 
 `Fetch2` now holds the body: captured on one trip, emitted from the buffer on
 the rest with no redirect and no line fetch, so nothing drains and a trip
@@ -395,11 +414,28 @@ the auto-vectorised and hand-written VEC=8 kernels -- identical instruction
 for instruction, 0.73 apart before because one straddled a line -- now agree
 exactly.
 
+On the kernel that is 5733 -> 4317 cycles at K=48, a 1.52x gain from
+pipelining VEC=4 `mymma` (the buffer is lvx-gem5 `bbc1223394`; measured on
+`099523f2cf`, 2026-10-21).
+
+**There is no alignment rule for a compiler to follow.** Aligning a loop body
+worked around this artefact; the architecture does not require it, and nothing
+should teach lvx-gcc or lvx-mlir to do it. On an ISS older than `bbc1223394`
+the stopgap is `.balign 64` *before the `loopdo`*, not before the body: `LS` is
+the bundle after LOOPDO, so padding placed there lands inside the loop and
+reads as a longer body. Aligned by hand that way, VEC=4 measured 3.97.
+
 One thing it cost: those two VEC=8 kernels now measure 19.82 cycles a trip
 where the better-placed one measured 19.00, against a schedule of 19. Their
 bodies are five bundles with 15-cycle `.u` loads, so fetch is nowhere near the
 limit and the 0.8 is something else the buffer introduced on a long body. It
 is not alignment any more -- the two agree -- and it is worth finding.
+Still open after the 2026-11-03 re-measure (`81c61f43f8`, with the compiler of
+that date): the auto-vectorised `VEC=8` `.u` plain kernel is at 19.38 against
+19, and `HAND=1` at 19.00 (`../lvx-mlir/docs/SoftwarePipelining.md` §11). The
+frozen 2026-10-21 assembly reproduces the case without an lvx-mlir build:
+`../validation/iss-kernels/run.sh trip mymma-vec8-unc mymma-vec8hand-unc`
+(both 19.82 on `099523f2cf`).
 
 **One trap worth keeping.** The first attempt was functionally wrong, not just
 slow: on the cycle the replay starts, Fetch2 carried on decoding the line
@@ -545,13 +581,28 @@ configuration had an L1 and then DRAM, so an L1 miss cost about 48 cycles
 where the architecture has something at 15, and the ISS asserted the 15 out of
 the description rather than producing it.
 
-With a 256kB 16-way L2 (tag 11, data 11, response 3) **an L1 miss that hits it
+With a 256kB 16-way L2 (lvx-gem5 `099523f2cf`, 2026-10-21; tag/data/response
+10/10/2 since `2f488ad506`, 2026-10-29, first 11/11/3) **an L1 miss that hits it
 costs 15 cycles**, against the description's SR − RR of 15, and a miss past it
 costs 67. `check_hierarchy.sh` pins that -- the middle assertion being the one
 that matters, since a configuration whose second level has drifted from SR − RR
 is no longer describing this machine. The latencies are a modelling choice;
 what is not a choice is that there are two levels and roughly what each costs,
 which the description fixes.
+
+**This is also the decision on the I-side/D-side asymmetry.** With
+`executeMemRefsAssumeFixedLatency` on (decided 2026-10-20), a data access's
+*dependents* wait the ISA's latency. Fetch has no such option, so an I-cache
+miss always cost the hierarchy's real latency: about 51 cycles each before the
+L2. On lvx-mlir's `vtail`, a four-trip loop run once from cold, the pipelined
+build was 81 cycles slower (1,548 against 1,467), and its two extra I-cache
+misses (17 against 15) account for 102. The 18 D-cache misses, carrying 784 ns
+of latency, appear in no cycle count. The alternative was to let the hierarchy
+price the D side too; instead the second level makes the hierarchy produce
+the architectural numbers, so the fixed D-side latency and `.u`'s 15 agree
+with the configuration rather than being asserted beside it. This narrows the
+asymmetry without removing it: a dependent still waits the ISA's latency and
+not the response (commit does wait for it; see the load/store queue section).
 
 **What the `.u` bypass is worth: no cycles, and that follows from the two
 latencies rather than from a measurement.** An L1 hit is CR - RR = 3 and a
@@ -567,7 +618,7 @@ point. They did not before: the L2 was tuned to about 15.4 cycles rather than
 the architectural 15, a dependent loop with queueing turned that 0.4 into
 about 1.15 a trip, and an earlier version of this file read the resulting
 22.07 against the 20.92 and called the difference the price of bypassing. It
-was a calibration residual. Tightening the L2 to 10/10/2 removed it, so a
+was a calibration residual. Tightening the L2 to 10/10/2 (`2f488ad506`) removed it, so a
 load sourced from level 2 and a `.u` load now cost the same thing -- which is
 what the description says they are, and what makes that misreading impossible
 to repeat.
@@ -575,7 +626,7 @@ to repeat.
 So the bypass is a correctness fix with no cycle effect on the access itself.
 Its effect is on *other* loads whose lines `.u` should not be evicting.
 
-**It is modelled since 2026-10-29** (the handoff's issue 2, closed). The
+**It is modelled since 2026-10-29** (lvx-gem5 `9cfc7770ab`; lvx-mds `63d6011` exports the variant mask). The
 delay was that the wanted behaviour is narrower than "bypass": Modifier.yml is
 explicit that the bypass path *snoops* the L1, so a `.u` load must still see
 an earlier cached store to the same line -- the `PCR_L1CE` bit is coherency

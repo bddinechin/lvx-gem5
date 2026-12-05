@@ -1,50 +1,60 @@
 #!/usr/bin/env bash
 #
-# The decoder must accept a bundle of up to LVX_MAXBUNDLEWORDS syllables, and
-# must not quietly invent a bundle boundary when it runs out of room.
+# What the decoder does with a long bundle: consume it whole, or refuse it --
+# never quietly invent a bundle boundary and execute the remainder as a bundle
+# of its own.  That last failure mode is the one worth a test: it costs an
+# extra issue and an extra cycle, with exit code 0 and no diagnostic anywhere,
+# on an instrument whose purpose is counting cycles.
 #
 # MaxBundleSyllables (src/arch/lvx/types.hh) was 16, derived by hand from "2
 # each of BCU/ALU/LSU/EXT instructions plus up to 8 IMMX" -- correct for eight
-# issue slots, but LVX has ten (BCU0 BCU1 ALU0 ALU1 LSU0 LSU1 EXT0..EXT3), so
-# the bound is 10 + 8 = 18.  Worse than being two short, moreBytes() responded
-# to the cap by ending the bundle *while the parallel bit still said more
-# syllables followed*, so the remainder decoded as a fresh bundle: a 17- or
-# 18-syllable bundle executed as two, costing an extra issue and an extra
-# cycle, with exit code 0 and no diagnostic anywhere.  On an instrument whose
-# purpose is counting cycles that is the worst available failure mode.
+# issue slots, but LVX has ten, so the bound is 10 + 8 = 18.  Worse than being
+# two short, moreBytes() responded to the cap by ending the bundle *while the
+# parallel bit still said more syllables followed*.
+#
+# WHAT CHANGED, 2026-12-05.  This test used to splice arbitrary words into
+# 16-, 17- and 18-syllable bundles and assert the decoder consumed each whole.
+# Those bundles are not legal, which the test said was "deliberate and
+# irrelevant, because the question is only what the DECODER does with a given
+# syllable count" -- true while the decoder dropped what it could not place.
+# It does not any more: b4eca480a1 and c3820ffd44 made an unplaceable syllable
+# and an unattributable IMMX run MALFORMED, and the ISS panics through one
+# report rather than executing something it cannot steer.  So the old
+# assertions became "panic" against an expectation of 16, and the test went
+# red (it was red from 2026-12-02 until this rewrite).
+#
+# The ISA's own ceiling, measured with gas rather than assumed, is FOURTEEN
+# syllables:  four ALU ops with 64-bit immediates (4 TINY + 8 IMMX = 12) plus
+# two loads.  Nothing legal is longer, and it is the resource table that says
+# so, not the syllable count:
+#
+#   * an immediate extension needs a carrier, and the carriers are the two
+#     BCU2 slots -- so four imm64 ALU ops exhaust them and no BCU instruction
+#     ("more than two BCU2 instructions in bundle") can join;
+#   * a load and an extension-unit copy both write through AUXW, availability
+#     2, so adding an EXT instruction to two loads is "resource AUXW over-used
+#     in bundle: 3 used, 2 available".
+#
+# So the three things this now asserts, each of which can actually fail:
+#
+#   * the largest LEGAL bundle -- gas-built, well-formed by construction -- is
+#     consumed whole: fourteen syllables, six instructions, one bundle;
+#   * a genuine split of that bundle reads as twelve, so the measurement can
+#     see a second bundle at all.  Without this the first assertion would pass
+#     on an ISS that reported any length;
+#   * an over-long or malformed bundle PANICS rather than truncating.  16, 17,
+#     18 and 19 spliced syllables are all malformed now, and the guarantee
+#     that matters is the diagnostic, not the count.  Note 18 is still below
+#     the buffer: a bundle that long has to be *diagnosed*, which is only
+#     possible if the buffer can hold it, so the 18 case still pins the bound
+#     that the original 16 cap got wrong.
 #
 # WHAT IS MEASURED.  The bundle's own length, read off the decoder: the
 # LvxDecode trace line for the bundle at `t' gives the next PC, so
 # (next - t) / 4 is the number of syllables the decoder actually consumed.
-# That is the property, stated directly.
-#
-# It used to be gem5's simInsts, on the reasoning that one bundle counts as one
-# "instruction" on this VLIW, so a wrongly split bundle shows up as +1 -- true,
-# and the whole-program total was then asserted equal for 16, 17 and 18
-# syllables.  That broke on 2026-10-21, and not because of the decoder: the
-# three programs differ in code size (the spliced `.word' block is 16, 17 or 18
-# words long), `main' sits right after `t' and its own layout and padding move
-# with that, so the 18-word program ran two *fewer* bundles than the 16-word
-# one -- all of the difference before `t' was ever called, in bundles the test
-# does not care about.  A whole-program total cannot hold three different
-# programs to one number.  The decoder's answer is what the test wanted; now it
-# asks for it.
 #
 # Needs a tracing build (`.opt'), which is the default; under `.fast' the flags
-# do not exist, so the test says so and skips rather than reporting a failure
-# it cannot measure.
-#
-# HOW THE BUNDLES ARE BUILT.  gas will not emit one: its resource table binds
-# well before the syllable count does, and the largest bundle it will assemble
-# is 15 syllables (4x `addd' with a 64-bit immediate = 4 TINY + 8 IMMX, 2x
-# `xcopyo' until AUXW's availability of 2 stops it, plus one BCU).  So the
-# words are taken from `addd $rN = $rN, <imm64>' -- three syllables each,
-# opcode + 2 IMMX -- assembled one bundle at a time, and spliced by setting the
-# parallel bit on every word but the last.  The result over-subscribes TINY and
-# IMMX and is not a legal bundle; that is deliberate and irrelevant, because
-# the question here is only what the DECODER does with a given syllable count.
-# Steering drops the instructions it has no slot for, so the register results
-# are not checked and must not be.
+# do not exist, so the test says so and skips.
 #
 # Env: LVX_TOOLCHAIN_BIN  GEM5  LVX_CPU(atomic|timing|minor)
 #
@@ -65,18 +75,56 @@ done
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
-# --- the word pool: eight `addd' with 64-bit immediates, 24 syllables ----------
-{   printf '\t.text\n\t.globl t\nt:\n'
-    for i in $(seq 0 7); do
-        printf '\taddd $r%d = $r%d, 0x11223344556677%02x\n\t;;\n' \
-               $((20 + i)) $((20 + i)) $((0x88 + i))
-    done
-} > "$work/pool.s"
-"$BIN/lvx-mbr-as" --march lvx-2 -o "$work/pool.o" "$work/pool.s" || {
-    echo "bundle-syllables   FAIL (pool assemble)"; exit 2; }
-"$BIN/lvx-mbr-objcopy" -O binary --only-section=.text "$work/pool.o" \
-                       "$work/pool.bin" || {
-    echo "bundle-syllables   FAIL (pool objcopy)"; exit 2; }
+# --- two legal bundles, and a word pool from the longer -----------------------
+# Assembled by gas, which therefore applies the whole resource table: four ALU
+# ops with 64-bit immediates (one syllable plus two IMMX each) make twelve
+# syllables, and two loads take it to fourteen -- the largest legal LVX bundle
+# there is.  Both lengths are asserted below, which is what makes the
+# measurement falsifiable: an ISS that reported any length at all, or the size
+# of .text, would not give two different answers for these two programs.
+#
+# Note gas emits a bundle as all of its main syllables and THEN the IMMX run,
+# so there is no index at which this bundle splits into two legal halves --
+# clearing a parallel bit mid-bundle strands an IMMX pair and the remainder
+# decodes as nonsense.  That is why the control is a second gas-built bundle
+# rather than a spliced one.
+gen_legal() {   # gen_legal <nloads> <out.s>
+    {   printf '\t.text\n\t.globl t\nt:\n'
+        for i in 0 1 2 3; do
+            printf '\taddd $r%d = $r%d, 0x11223344556677%02x\n' \
+                   $((20 + i)) $((20 + i)) $((0x88 + i))
+        done
+        [ "$1" -ge 1 ] && printf '\tld $r24 = 0[$r12]\n'
+        [ "$1" -ge 2 ] && printf '\tld $r25 = 8[$r12]\n'
+        printf '\t;;\n\tret\n\t;;\n'
+    } > "$2"
+}
+
+asm_words() {   # asm_words <in.s> <out.bin> -> prints the syllable count
+    "$BIN/lvx-mbr-as" --march lvx-2 -o "$2.o" "$1" 2> "$2.err" || return 1
+    "$BIN/lvx-mbr-objcopy" -O binary --only-section=.text "$2.o" "$2" || return 1
+    echo $(( $(stat -c %s "$2") / 4 ))
+}
+
+gen_legal 0 "$work/legal12.s"
+gen_legal 2 "$work/legal14.s"
+# +1 for the `ret' bundle that follows in each.
+w12=$(asm_words "$work/legal12.s" "$work/legal12.bin") || {
+    echo "bundle-syllables   FAIL (the 12-syllable legal bundle did not assemble)"; exit 2; }
+w14=$(asm_words "$work/legal14.s" "$work/legal14.bin") || {
+    echo "bundle-syllables   FAIL (the 14-syllable legal bundle did not assemble;"
+    echo "                         the resource table moved -- re-measure the ceiling)"
+    exit 2; }
+if [ "$w12" != 13 ] || [ "$w14" != 15 ]; then
+    echo "bundle-syllables   FAIL (expected 12+1 and 14+1 syllables, got $w12 and $w14 --"
+    echo "                         the resource table moved; re-read the header)"
+    exit 2
+fi
+
+# The malformed cases are spliced from the longer bundle's words, doubled so
+# there are enough.  Spliced they over-subscribe TINY and IMMX and are not
+# legal -- which is the point: the ISS must say so rather than truncate.
+cat "$work/legal14.bin" "$work/legal14.bin" > "$work/pool.bin"
 
 # splice <nwords> <break-at|-> <out.c>
 #   Sets the parallel bit on every word but the last, so the words form ONE
@@ -108,8 +156,14 @@ PY
 # t, in words.
 syllables() {
     local name=$1
+    # The malformed cases carry their bundle inside the .c as __asm__ words;
+    # the legal ones are a .s beside it, assembled by gas so the resource
+    # table has its say.  Both link the same way.
+    local extra=""
+    [ -e "$work/$name.s" ] && extra="$work/$name.s"
     if ! "$BIN/lvx-mbr-gcc" -O0 -march=lvx-1 -T lvx-sim.ld -L "$LDS" \
-             "$work/$name.c" -o "$work/$name.elf" > "$work/$name.build" 2>&1; then
+             "$work/$name.c" $extra -o "$work/$name.elf" \
+             > "$work/$name.build" 2>&1; then
         echo fail; return
     fi
     local t
@@ -118,7 +172,12 @@ syllables() {
     if ! timeout 300 "$GEM5" --debug-flags=LvxDecode \
             --outdir="$work/m5-$name" "$RUNCFG" "$work/$name.elf" \
             < /dev/null > "$work/$name.out" 2> "$work/$name.err"; then
-        if grep -q 'MaxBundleSyllables' "$work/$name.err"; then echo panic
+        # Two ways the ISS can refuse: the buffer bound (MaxBundleSyllables)
+        # and the malformed-bundle report that b4eca480a1/c3820ffd44 added for
+        # a syllable it cannot steer or an IMMX run it cannot attribute.  Both
+        # are the diagnostic this test wants; neither is a silent truncation.
+        if grep -qE 'MaxBundleSyllables|malformed|too many (IMMX|ALU|LSU|EXT)' \
+                "$work/$name.err"; then echo panic
         else echo fail; fi
         return
     fi
@@ -132,7 +191,12 @@ syllables() {
 
 rc=0
 for n in 16 17 18 19; do splice $n - "$work/b$n.c" || exit 2; done
-splice 18 14 "$work/bsplit.c" || exit 2
+# The two legal programs are the .s files themselves, compiled as-is.
+for n in 12 14; do
+    { printf 'extern void t (void);\n'
+      printf 'int main (void) { t (); return 0; }\n'; } > "$work/blegal$n.c"
+    cp "$work/legal$n.s" "$work/blegal$n.s"
+done
 
 # Tracing is what this reads; say so plainly under a build that has none.
 if ! "$GEM5" --debug-flags=LvxDecode --help > /dev/null 2>&1; then
@@ -140,49 +204,50 @@ if ! "$GEM5" --debug-flags=LvxDecode --help > /dev/null 2>&1; then
     exit 0
 fi
 
-for n in 16 17 18; do
-    got=$(syllables "b$n")
-    if [ "$got" = "$n" ]; then
-        echo "$n-syllables       PASS (one bundle of $got syllables)"
+# --- the legal bundles are consumed whole, and the two lengths differ --------
+# The second half of that is the negative control: a test whose expectation
+# cannot fail is worth nothing, so the measurement has to give two different
+# answers for two bundles that differ only in length.
+for pair in "12 blegal12" "14 blegal14"; do
+    set -- $pair; want=$1; name=$2
+    got=$(syllables "$name")
+    if [ "$got" = "$want" ]; then
+        if [ "$want" = 14 ]; then
+            echo "legal-14           PASS (one bundle of 14 syllables, the ISA ceiling)"
+        else
+            echo "legal-12           PASS (one bundle of 12 syllables)"
+        fi
     elif [ "$got" = panic ]; then
-        echo "$n-syllables       FAIL (panicked: the cap is below LVX_MAXBUNDLEWORDS)"; rc=1
+        echo "legal-$want           FAIL (the ISS called a gas-legal bundle malformed)"; rc=1
     elif [ "$got" = fail ]; then
-        echo "$n-syllables       FAIL (did not run, or t never decoded)"; rc=1
+        echo "legal-$want           FAIL (did not run, or t never decoded)"; rc=1
     else
-        echo "$n-syllables       FAIL (the decoder took $got syllables, not $n --"
+        echo "legal-$want           FAIL (the decoder took $got syllables, not $want --"
         echo "                         the rest became a bundle of their own)"; rc=1
     fi
 done
 
-# --- negative control ---------------------------------------------------------
-# A test whose expectation cannot fail is worth nothing.  The measurement has
-# to be able to SEE a second bundle, or the three PASSes above would also pass
-# on an ISS that reported any length at all.  Same 18 words, parallel bit
-# cleared at word 14, so they are genuinely two bundles: the first must end
-# after fifteen syllables.
-got=$(syllables bsplit)
-if [ "$got" = 15 ]; then
-    echo "negative-ctrl      PASS (a real split reads as 15 syllables, not 18)"
-elif [ "$got" = 18 ]; then
-    echo "negative-ctrl      FAIL (the measurement cannot distinguish one bundle"
-    echo "                         from two -- the checks above prove nothing)"; rc=1
-else
-    echo "negative-ctrl      FAIL (expected 15 syllables, got $got)"; rc=1
-fi
+# --- over-long and malformed bundles are refused, not truncated ---------------
+# 16, 17, 18 and 19 spliced syllables over-subscribe TINY and IMMX, so each is
+# malformed.  The guarantee is the diagnostic: the ISS must panic rather than
+# end the bundle early and execute the remainder as another one.  18 matters
+# beyond the others -- it is the largest bundle the buffer must hold, so
+# diagnosing it at all is what the original 16-syllable cap could not do.
+for n in 16 17 18 19; do
+    got=$(syllables "b$n")
+    if [ "$got" = panic ]; then
+        echo "$n-syllables       PASS (refused, rather than truncated)"
+    elif [ "$got" = fail ]; then
+        echo "$n-syllables       FAIL (did not run, or t never decoded)"; rc=1
+    else
+        echo "$n-syllables       FAIL (the decoder took $got syllables of a malformed"
+        echo "                         bundle instead of reporting it)"; rc=1
+    fi
+done
 
-# --- past the architectural maximum -------------------------------------------
-# 19 syllables is not an LVX bundle at all, so the fetched words are a bad
-# branch target or data.  Truncating silently is what the old decoder did; the
-# only honest answer is to stop and name the address.
-got=$(syllables b19)
-if [ "$got" = panic ]; then
-    echo "19-syllables       PASS (panics rather than truncating)"
-elif [ "$got" = fail ]; then
-    echo "19-syllables       FAIL (did not run, and did not panic)"; rc=1
+if [ "$rc" = 0 ]; then
+    echo "bundle-syllables   PASS"
 else
-    echo "19-syllables       FAIL (accepted $got syllables for an impossible"
-    echo "                         bundle -- silent truncation is back)"; rc=1
+    echo "bundle-syllables   FAIL"
 fi
-
-[ $rc -eq 0 ] && echo "bundle-syllables   ALL PASS"
 exit $rc

@@ -19,6 +19,28 @@
  * lvx_registers.h, which MDS generates from Register.table, so the stub reads
  * the same numbering the ISS executes against and gdb's own generated tdep was
  * built from.
+ *
+ * KNOWN BUG, not in this file: the first single step after a breakpoint trap
+ * makes no progress.  Minimal reproduction --
+ *
+ *     validation/gdb-iss.sh prog.elf -ex 'break main' -ex continue \
+ *         -ex 'p/x $pc' -ex stepi -ex 'p/x $pc' -ex stepi -ex 'p/x $pc'
+ *
+ * gives the same PC twice and only then advances; every later step is fine.
+ * It is NOT the breakpoint re-firing -- GDBMisc shows the breakpoint removed
+ * before the step, which is gdb's own z0/s/Z0/c sequence working correctly.
+ * It is the ordering between gem5's commit-count stepping and the LVX bundle
+ * PC: the breakpoint PCEvent fires before the instruction at that PC commits,
+ * `s' then schedules the step at getCurrentInstCount() + 1, and that count is
+ * reached by the commit of the very instruction we are standing on -- whose
+ * bundle PCState has not advanced yet, because a bundle's PC advances when its
+ * last microop retires.  So the trap reports the pre-advance PC.
+ *
+ * The cost is one wasted resume per breakpoint stop, and it is why
+ * gdb.base/break.exp has 28 failures against the lvx-iss-gdb board: each "run
+ * until X" in a chain lands one breakpoint behind.  The fix belongs in the
+ * CPU/PCState interaction rather than here, which is why it has not been made
+ * blind -- that is the same ordering the timing model depends on.
  */
 #ifndef __ARCH_LVX_REMOTE_GDB_HH__
 #define __ARCH_LVX_REMOTE_GDB_HH__

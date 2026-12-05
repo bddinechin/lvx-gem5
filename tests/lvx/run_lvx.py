@@ -6,6 +6,13 @@
 # memory-system timing), or "minor" (in-order pipeline; consumes the instruction
 # register-dependency lists to produce cycle-accurate-ish timing -- much slower).
 #
+# LVX_WAIT_GDB=1 makes the ISS stop before the first instruction and wait for
+# lvx-mbr-gdb to attach on gem5's --remote-gdb-port (default 7000).  The stub
+# itself is always built and always listening; this only decides whether the
+# simulation waits for a connection, which is what you want when the bug is in
+# the first few bundles.  See validation/dejagnu/lvx-iss-gdb.exp and
+# validation/gdb-iss.sh.
+#
 # LVX_TAKEN_BUBBLE overrides the taken-branch penalty of the "minor" model,
 # whose default is the architectural LVX_MIN_TAKEN (Processor@minTaken, via the
 # generated lvx_stages.py).  It exists to *measure* that penalty: running the
@@ -143,6 +150,19 @@ system.mem_ctrl.port = system.membus.mem_side_ports
 system.system_port = system.membus.cpu_side_ports
 
 system.workload = SEWorkload.init_compatible(elf)
+# The debugger port, and whether to wait for a connection.  Both live on the
+# Workload, not the CPU: Workload::startup() is what blocks on gdb->connect().
+#
+# gem5's own --remote-gdb-port only sets m5.options; nothing reads it unless a
+# config does, so honour it here rather than leaving the flag silently inert
+# (it looks like it works, and the stub listens on the param's 7000 instead).
+# The socket also needs --listener-mode=on when gem5 is not interactive, which
+# is every scripted run: "auto" disables listeners and the stub then panics in
+# hostSocket() rather than waiting.
+if getattr(m5.options, "remote_gdb_port", None):
+    system.workload.remote_gdb_port = m5.options.remote_gdb_port
+if os.environ.get("LVX_WAIT_GDB", "0") not in ("0", "", "no"):
+    system.workload.wait_for_remote_gdb = True
 process = Process()
 # argv[0] is the ELF, and anything after the script's own argument is the
 # guest's.  The stack block that carries them is built by

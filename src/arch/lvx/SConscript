@@ -39,6 +39,34 @@ Source('operands.c', tags=['lvx isa'])
 SimObject('LvxISA.py', sim_objects=['LvxISA'], tags=['lvx isa'])
 SimObject('LvxDecoder.py', sim_objects=['LvxDecoder'], tags=['lvx isa'])
 
+# The remote GDB stub: what lets lvx-mbr-gdb attach to a running ISS.  Its
+# target description has to name the core -- gdb's find_tdesc_arch picks which
+# core's pseudo-register tables to build from the feature name -- and this
+# build knows the core only because generated/ is one core's MDS output.  So
+# read it out of there, exactly as lvx-mds' own installed-core guard does
+# (BE/Makerules: take the unique lvx_<n> occurring in an installed generated
+# file, and if a file names two, take nothing rather than the first one seen).
+# A build whose generated/ is missing or ambiguous must fail here and not
+# quietly describe itself as the wrong ISA.
+import re as _re
+_enums = Dir('.').srcnode().abspath + '/generated/lvx_enums.h'
+try:
+    with open(_enums) as _f:
+        _cores = sorted(set(_re.findall(r'lvx_[0-9]+', _f.read())))
+except IOError:
+    error("arch/lvx: %s is missing -- run `make refresh' in lvx-csw first "
+          "(it delivers BE/GEM5's generated files)" % _enums)
+if len(_cores) != 1:
+    error("arch/lvx: %s names %s, so this build's core is ambiguous; the gdb "
+          "stub would describe the wrong ISA" % (_enums, _cores or 'no core'))
+# Scoped to this one file with append=, not env.Append: appending to the
+# shared env would change the signature of every object built after this
+# point and so rebuild most of gem5 for a string only this file reads.
+Source('remote_gdb.cc', tags=['lvx isa'],
+       append={'CPPDEFINES': [('LVX_GDB_CORE_NAME',
+                               '\\"%s\\"'
+                               % _cores[0].replace('lvx_', 'lvx-'))]})
+
 # SE-mode workload + process (Layer D): load an LVX ELF and run it.
 Source('process.cc', tags=['lvx isa'])
 Source('se_workload.cc', tags=['lvx isa'])

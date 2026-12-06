@@ -305,12 +305,19 @@ class BaseRemoteGDB
     template <class T> T read(Addr addr);
     template <class T> void write(Addr addr, T data);
 
-    // Single step.
-    void singleStep();
+    // Single step.  Virtual so that an ISA whose committed unit is smaller
+    // than an instruction can finish the instruction before reporting a stop:
+    // on a VLIW target one commit is one syllable of a bundle, and a stop
+    // mid-bundle reports the bundle's own PC, which gdb reads as a step that
+    // did not move.  See arch/lvx/remote_gdb.cc.
+    virtual void singleStep();
     MemberEventWrapper<&BaseRemoteGDB::singleStep> singleStepEvent;
 
     void clearSingleStep();
-    void setSingleStep();
+    // Virtual for the same reason as singleStep(): an ISA may need to know
+    // where a step started in order to tell "arrived at the next instruction"
+    // from "reported a stop having executed nothing".
+    virtual void setSingleStep();
 
     /// Schedule an event which will be triggered "delta" instructions later.
     void scheduleInstCommitEvent(Event *ev, int delta,ThreadContext* _tc);

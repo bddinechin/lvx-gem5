@@ -20,27 +20,15 @@
  * the same numbering the ISS executes against and gdb's own generated tdep was
  * built from.
  *
- * KNOWN BUG, not in this file: the first single step after a breakpoint trap
- * makes no progress.  Minimal reproduction --
- *
- *     validation/gdb-iss.sh prog.elf -ex 'break main' -ex continue \
- *         -ex 'p/x $pc' -ex stepi -ex 'p/x $pc' -ex stepi -ex 'p/x $pc'
- *
- * gives the same PC twice and only then advances; every later step is fine.
- * It is NOT the breakpoint re-firing -- GDBMisc shows the breakpoint removed
- * before the step, which is gdb's own z0/s/Z0/c sequence working correctly.
- * It is the ordering between gem5's commit-count stepping and the LVX bundle
- * PC: the breakpoint PCEvent fires before the instruction at that PC commits,
- * `s' then schedules the step at getCurrentInstCount() + 1, and that count is
- * reached by the commit of the very instruction we are standing on -- whose
- * bundle PCState has not advanced yet, because a bundle's PC advances when its
- * last microop retires.  So the trap reports the pre-advance PC.
- *
- * The cost is one wasted resume per breakpoint stop, and it is why
- * gdb.base/break.exp has 28 failures against the lvx-iss-gdb board: each "run
- * until X" in a chain lands one breakpoint behind.  The fix belongs in the
- * CPU/PCState interaction rather than here, which is why it has not been made
- * blind -- that is the same ordering the timing model depends on.
+ * A GDB SINGLE STEP IS A BUNDLE, not a syllable.  What gem5 commits on this
+ * target is one syllable of a bundle, and a bundle's PCState advances only
+ * when its last syllable retires -- so a one-commit step that lands
+ * mid-bundle reports the bundle's own PC, which gdb reads as a step that did
+ * not move.  The visible cost was one wasted resume per breakpoint stop (gdb
+ * removes the breakpoint, steps off it, reinserts, continues), and with it 28
+ * of gdb.base/break.exp's tests, each "run until X" in a chain landing one
+ * breakpoint behind.  singleStep() below re-arms while the microPC is
+ * non-zero, so a step always ends on a bundle boundary.
  */
 #ifndef __ARCH_LVX_REMOTE_GDB_HH__
 #define __ARCH_LVX_REMOTE_GDB_HH__
@@ -156,6 +144,19 @@ class RemoteGDB : public BaseRemoteGDB
 
     /* Every LVX syllable is four bytes, and a breakpoint replaces one. */
     bool checkBpKind(size_t kind) override { return kind == 4; }
+
+    /* Finish the instruction before telling gdb the step is done -- see the
+     * head of this file. */
+    void singleStep() override;
+    void setSingleStep() override;
+
+    /* Where the step in progress began, and how many times it has been
+     * re-armed.  The bound is a safety net: a bundle is at most
+     * LVX_MAXBUNDLEWORDS syllables, so a step that keeps arriving nowhere is
+     * a bug elsewhere and must not become an endless resume loop. */
+    Addr stepStartPc = 0;
+    unsigned stepRearms = 0;
+    static constexpr unsigned MaxStepRearms = 19;
 
     class LvxGdbRegCache : public BaseGdbRegCache
     {

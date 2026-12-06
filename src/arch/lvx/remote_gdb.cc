@@ -11,6 +11,7 @@
 #include "base/trace.hh"
 #include "cpu/thread_context.hh"
 #include "debug/GDBAcc.hh"
+#include "debug/GDBMisc.hh"
 #include "mem/page_table.hh"
 #include "sim/full_system.hh"
 #include "sim/process.hh"
@@ -77,6 +78,63 @@ RemoteGDB::LvxGdbRegCache::setRegs(ThreadContext *tc) const
             tc->setMiscReg(r.sfr, regs[i]);
         }
     }
+}
+
+/* One gdb step is one instruction, and on this target that takes two guards.
+ *
+ * FIRST, what gem5 commits is a syllable of a bundle, and a bundle's PCState
+ * advances only when its last syllable retires.  A one-commit step that lands
+ * mid-bundle therefore reports the bundle's own address, which gdb reads as a
+ * step that did not move.
+ *
+ * SECOND, and this is the one that actually bit: the base class schedules the
+ * step at getCurrentInstCount() + 1, and getCurrentInstCount() is the commit
+ * event queue's curTick -- the count it was last SERVICED with, not the count
+ * of instructions committed.  A PC event (which is what a breakpoint is) fires
+ * at the top of the CPU's loop, before that iteration services the commit
+ * queue, so at a breakpoint trap the queue is one behind: scheduling at
+ * curTick + 1 schedules at a count already reached, and the step reports a
+ * stop in the same tick having executed nothing.  Measured: the breakpoint at
+ * 0x100ac traps at tick 3000 and singleStep() is entered at tick 3000 with the
+ * PC unchanged.
+ *
+ * gdb's reaction to a step that did not move is to reinsert the breakpoint it
+ * had just stepped off and resume, which traps at the same place again -- one
+ * wasted resume per breakpoint stop, and with it 28 of gdb.base/break.exp's
+ * tests, each "run until X" in a chain landing one breakpoint behind.
+ *
+ * So: remember where the step started, and re-arm until the PC has actually
+ * left that instruction.  Ending on a bundle boundary is also the granularity
+ * the rest of the port works at -- breakpoints are bundle-aligned (gdb's
+ * lvx_adjust_breakpoint_address snaps them back), a breakpoint replaces a
+ * whole syllable, and the hardware resumes bundles rather than syllables
+ * within one.
+ */
+void
+RemoteGDB::setSingleStep()
+{
+    stepStartPc = tc->pcState().instAddr();
+    stepRearms = 0;
+    BaseRemoteGDB::setSingleStep();
+}
+
+void
+RemoteGDB::singleStep()
+{
+    const bool mid_bundle = tc->pcState().microPC() != 0;
+    const bool went_nowhere = tc->pcState().instAddr() == stepStartPc;
+
+    if ((mid_bundle || went_nowhere) && stepRearms < MaxStepRearms) {
+        DPRINTF(GDBMisc, "singleStep: re-arming at pc=%#x upc=%d (%s)\n",
+                tc->pcState().instAddr(), tc->pcState().microPC(),
+                mid_bundle ? "mid-bundle" : "nothing committed yet");
+        stepRearms++;
+        if (!singleStepEvent.scheduled())
+            scheduleInstCommitEvent(&singleStepEvent, 1);
+        return;
+    }
+
+    BaseRemoteGDB::singleStep();
 }
 
 /* The target description, printed from the same array the `g' packet is laid

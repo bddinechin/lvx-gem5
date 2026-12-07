@@ -32,11 +32,13 @@
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/regs/misc.hh"
 #include "arch/lvx/regs/vec.hh"
+#include "arch/lvx/se_workload.hh"
 #include "arch/lvx/shim.h"
 #include "base/logging.hh"
 #include "cpu/base.hh"
 #include "cpu/exec_context.hh"
 #include "mem/request.hh"
+#include "sim/system.hh"
 #include "base/trace.hh"
 #include "cpu/thread_context.hh"
 #include "debug/LvxDecode.hh"
@@ -1547,6 +1549,17 @@ writeStatArray(ThreadContext *tc, Addr addr, const struct stat &st)
     proxy.writeBlob(addr, (const uint8_t *)r, sizeof(r));
 }
 
+/* Tell an attached debugger the program exited, before the simulation ends.
+ * Otherwise the socket closes under gdb and it reports "Remote connection
+ * closed", which reads like a crash. */
+static void
+notifyGdbExit(ThreadContext *tc, int status)
+{
+    auto *wl = dynamic_cast<LvxISA::SEWorkload *>(tc->getSystemPtr()->workload);
+    if (wl)
+        wl->notifyExit(status);
+}
+
 void
 Behavior_syscall(void *self, uint64_t number)
 {
@@ -1559,6 +1572,7 @@ Behavior_syscall(void *self, uint64_t number)
 
     switch (n) {
       case 1: { // __NR_exit
+        notifyGdbExit(tc, (int)arg(0));
         exitSimLoop("target exited", (int)arg(0));
         break;
       }
@@ -1843,6 +1857,7 @@ Behavior_rv_syscall(void *self, uint64_t number)
       // --- process ---
       case 93:    // SYS_exit(status)
       case 94: {  // SYS_exit_group(status)
+        notifyGdbExit(tc, (int)arg(0));
         exitSimLoop("target exited", (int)arg(0));
         break;
       }

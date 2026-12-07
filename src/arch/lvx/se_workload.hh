@@ -37,6 +37,17 @@ class SEWorkload : public gem5::SEWorkload
                 params().remote_gdb_port, system);
     }
 
+    /* The syscall shim's exit path calls this before ending the simulation,
+     * so an attached debugger is told the program exited rather than having
+     * the socket closed under it.  Workload::gdb is protected, which is why
+     * this lives here rather than in the shim. */
+    void
+    notifyExit(int status)
+    {
+        if (gdb)
+            static_cast<RemoteGDB *>(gdb)->notifyExit(status);
+    }
+
     loader::Arch getArch() const override { return loader::Lvx64; }
     ByteOrder byteOrder() const override { return ByteOrder::little; }
 

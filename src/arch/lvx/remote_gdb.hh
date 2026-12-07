@@ -127,6 +127,11 @@ class RemoteGDB : public BaseRemoteGDB
         : BaseRemoteGDB(_system, _listen_config), regCache(this)
     {}
 
+    /* Tell an attached debugger that the program exited, with its status.
+     * Called from the syscall shim's exit path before the simulation ends --
+     * see remote_gdb.cc. */
+    void notifyExit(int status);
+
   protected:
     bool acc(Addr addr, size_t len) override;
 

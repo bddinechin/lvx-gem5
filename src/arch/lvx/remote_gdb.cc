@@ -7,6 +7,8 @@
 
 #include <sstream>
 
+#include "base/str.hh"
+
 #include "arch/lvx/pcstate.hh"
 #include "base/trace.hh"
 #include "cpu/thread_context.hh"
@@ -78,6 +80,28 @@ RemoteGDB::LvxGdbRegCache::setRegs(ThreadContext *tc) const
             tc->setMiscReg(r.sfr, regs[i]);
         }
     }
+}
+
+/* "The program exited", in the only terms gdb accepts for it.
+ *
+ * Without this the simulation simply ends: the socket closes under the
+ * debugger and gdb reports "Remote connection closed", which is
+ * indistinguishable from the ISS having crashed.  A `W' packet carries the
+ * exit status instead, so `continue' to the end of the program finishes the
+ * way it does on any other target -- and detaching afterwards means the
+ * closing socket is then expected rather than a surprise.
+ *
+ * sendMessage() is NOT the way to do this: it wraps the text in an `O' packet,
+ * which is console output to the user, not a stop reply.
+ */
+void
+RemoteGDB::notifyExit(int status)
+{
+    if (!isAttached())
+        return;
+
+    send(csprintf("W%02x", (unsigned)(status & 0xff)));
+    detach();
 }
 
 /* One gdb step is one instruction, and on this target that takes two guards.

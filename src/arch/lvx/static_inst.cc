@@ -39,10 +39,11 @@ namespace
 // parallel bit (bit 31) is 1 while more syllables follow in the bundle.
 //
 // NOTE: the steering values are those of the real encoding / binutils
-// disassembler (0=BCU, 1=LSU, 2=EXT, 3=ALU). The lvx_VLIWInstructionBundling.tex
-// prose has ALU and EXT swapped (says 2=ALU/3=EXT) — it is wrong; verified
-// against actual lvx-mbr-gcc output (e.g. addw/make encode steering 3).
-enum Steering { Steer_BCU = 0, Steer_LSU = 1, Steer_EXT = 2, Steer_ALU = 3 };
+// disassembler (0=BCU, 1=LSU, 2=ALU, 3=EXT). ALU and EXT were swapped in the
+// description on 2026-12-13 -- ALU was 3 and EXT 2 -- so an ISS built from an
+// older lvx-opc.c/Decode.c steers every ALU and EXT instruction to the wrong
+// unit, silently: the decode tables and this enum must move together.
+enum Steering { Steer_BCU = 0, Steer_LSU = 1, Steer_ALU = 2, Steer_EXT = 3 };
 
 // Issue slots, in bundle dispatch / binary order.
 //

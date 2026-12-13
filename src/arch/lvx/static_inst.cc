@@ -112,18 +112,21 @@ immxCapacity(uint32_t syll)
         && immxNoExtendTable()[op])
         return 0;
 
-    // Steering is bits 1..0 and the filter's two bits are 30 and 19 since the
-    // 2026-12-13 re-encoding (30..29, 28 and 17 before it).  This switch also
-    // still read ALU as steering 3 after the ALU/EXT swap earlier the same day,
-    // which dropped every ALU instruction to the `default' arm and capped its
-    // capacity at one: a 64-bit immediate pair could then be attributed to the
-    // wrong slot.  Spell the cases with the enum so the next change to the
-    // values reaches here.
+    // The filter's two bits are the high bit of the family's primary opcode
+    // field (lsucode1/alucode1, bits 30..29) and the ALU's one-bit exubit28.
+    // Both moved on 2026-12-13 when that opcode field went from 19..18 to
+    // 30..29, so the pair has been (17, 28), then (19, 30), and is now
+    // (28, 30) -- derive it from the description after a recoding rather than
+    // carrying the numbers over.  This switch also still read ALU as steering 3
+    // after the ALU/EXT swap, which dropped every ALU instruction to the
+    // `default' arm and capped its capacity at one: a 64-bit immediate pair
+    // could then be attributed to the wrong slot.  Spell the cases with the
+    // enum so the next change to the values reaches here.
     switch (syll & 0x3) {
       case Steer_LSU:
-        return ((syll >> 19) & 1) ? 1 : 2;
+        return ((syll >> 30) & 1) ? 1 : 2;
       case Steer_ALU:
-        return (((syll >> 30) & 1) == 0 && ((syll >> 19) & 1) == 0) ? 2 : 1;
+        return (((syll >> 30) & 1) == 0 && ((syll >> 28) & 1) == 0) ? 2 : 1;
       default:
         return 1;
     }

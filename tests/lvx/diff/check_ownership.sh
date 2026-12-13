@@ -4,7 +4,7 @@
 #
 # The ISS gates every GET/SET/WFX of a system register on the running protection
 # ring against the ring that owns each of that register's bit-fields
-# (US11995218; the table comes from MDS, see generated/ownership.inc).  SE-mode
+# (the table comes from MDS, see generated/ownership.inc).  SE-mode
 # programs run at PL0 and so never exercise it -- which is the whole reason this
 # test exists: both programs leave PL0 deliberately.
 #

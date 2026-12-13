@@ -200,7 +200,7 @@ readSfrByFileIndex(BehaviorContext *ctx, unsigned index)
 }
 
 
-// --- system-register access permission (US11995218) ---------------------------
+// --- system-register access permission ----------------------------------------
 //
 // Every system register is owned, bit-field by bit-field, by one of four
 // protection rings PL0..PL3 -- PL0 the most privileged -- and the owning ring is

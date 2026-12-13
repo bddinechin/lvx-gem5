@@ -1,4 +1,4 @@
-	## LVX system-register ownership: the refusal that is a trap (US11995218).
+	## LVX system-register ownership: the refusal that is a trap.
 	##
 	## Companion to ownership.s, which covers the refusals that are not traps.
 	## $men's werror is TRAP_PRIVILEGE and its owner MO.MEN resets to PL0, so a

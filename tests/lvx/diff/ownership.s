@@ -1,4 +1,4 @@
-	## LVX system-register ownership functional test (US11995218).
+	## LVX system-register ownership functional test.
 	##
 	## The ISS gates every GET/SET/WFX of a system register on the protection
 	## ring the code is running in (PS.PL, PL0 the most privileged) against the

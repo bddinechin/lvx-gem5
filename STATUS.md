@@ -76,7 +76,7 @@ instead of a stub. Implemented:
   syscall set, plus `branch_info`, `srhpc_update`, `bcucond`, `intcomp_32/64`,
   `ccbcomp`, `get`, and the `get/set/wfxl/wfxm_check_access` permission checks,
   implementing the LVX scalar-integer control/compare semantics.
-- **System-register ownership** (`shim.cc`, US11995218): the four
+- **System-register ownership** (`shim.cc`): the four
   `*_check_access` helpers are the real per-bit-field privilege check, not the
   `return true` they used to be — the current ring (PS.PL) against the ring that
   owns each field, with the field's `rerror`/`werror` deciding what a refusal

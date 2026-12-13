@@ -73,7 +73,7 @@ struct Reg
  *
  * The special ones are not a selection of favourites: gdb's lvx_gdbarch_init
  * ERRORS OUT unless it can find each of r0, r12, r13, pc, ps, ra, ls, le, lc,
- * spc, ev, ea_pl0, es_pl0, syo and ev_pl0 by name in the description, so this
+ * spc, ev, ea_pl0, es_pl0 and ev_pl0 by name in the description, so this
  * is that list.  The whole SRS space is 512 registers, nearly all unnamed and
  * unmodelled in SE mode; serving all of them would make every `g' packet 4 KB
  * of mostly zeros.  A privileged register that SE mode does not model reads as
@@ -107,7 +107,6 @@ inline constexpr Reg regs[] = {
     { "ev",      "uint64", LVX_SFR_EV },      /* exception vector            */
     { "ea_pl0",  "uint64", LVX_SFR_EA_PL0 },  /* exception address, PL0      */
     { "es_pl0",  "uint64", LVX_SFR_ES_PL0 },  /* exception syndrome, PL0     */
-    { "syo",     "uint64", LVX_SFR_SYO },     /* system owner                */
     { "ev_pl0",  "uint64", LVX_SFR_EV_PL0 },  /* exception vector, PL0       */
 };
 

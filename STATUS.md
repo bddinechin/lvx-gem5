@@ -84,9 +84,15 @@ instead of a stub. Implemented:
   from MDS (`generated/ownership.inc`, from `MDS/BE/GEM5/BIN/ownership.pl` over
   `Register@raccess/@waccess` and `BitField@owners/@rerror/@werror`); the walk
   mirrors KVX's `Behavior_default_check_access`. SE mode runs at PL0, so nothing
-  the ISS runs today can be refused, which is why `tests/lvx/diff/
-  check_ownership.sh` leaves PL0 on purpose. A refusal that the description says
-  is a trap panics: SE mode has no ring to divert it to.
+  the ISS runs today can be refused. A refusal that the description says is a
+  trap panics: SE mode has no ring to divert it to.
+  **The walk is now unreachable and on its way out.** ADR 0008 replaces PL-ring
+  ownership with the RISC-V privileged architecture, and the description stopped
+  emitting owners on 2026-12-13 (lvx-mds `2f96a08`), so `ownership.inc`'s OWNER
+  table is empty -- which `shim.cc` compiles with three `-Warray-bounds`
+  warnings. `tests/lvx/diff/check_ownership.sh` and its two PL1 programs were
+  retired the same day, because with no owners the check could not engage.
+  Removing the helpers' bodies and the generator is the rest of ADR 0008.
 - **Floating point** (`shim_fp.cc`, over Berkeley SoftFloat in `ext/softfloat`,
   RISC-V specialization): the **complete scalar f16/f32/f64 surface** —
   arithmetic (add/sub/mul/fma/div/sqrt/rint), min/max (all four RISC-V variants),

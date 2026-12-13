@@ -101,7 +101,7 @@ Some behaviour has no x86 equivalent to diff against, so it is checked directly 
 a `check_*.sh` in this directory: `check_highmult.sh` (the four `muld` variants),
 `check_fp.sh` / `check_fpn.sh` / `check_fcomp.sh` / `check_conv.sh` (the scalar FP
 surface), `check_ccb.sh` (the fused compare-and-branch predicates), `check_xvr.sh`
-(the lvx-2 vector moves), **`check_ownership.sh`** (system-register ownership) and
+(the lvx-2 vector moves) and
 **`check_timing.sh`** (the taken-branch penalty and the load variants' latency)
 **`check_decode_cache.sh`** (that a cached bundle is still PC-relative) and
 **`check_kernel.sh`** (a real kernel under the pipeline model).
@@ -237,12 +237,16 @@ since it compares against x86 and so cannot say which LVX address a branch
 reached. The script checks the two bundles really are byte-identical before
 believing the result, so the fixture cannot quietly stop testing anything.
 
-`check_ownership.sh` is the odd one: everything else here runs at PL0, where the
-ownership model is invisible by construction, so its two programs leave PL0 on
-purpose. `ownership.s` covers the refusals that are not traps (`$men` reads back at
-PL0 and reads as zero at PL1) and `ownership_trap.s` the one that is (a PL1 write
-to `$men` must panic the ISS, since SE mode has no ring to divert a privilege trap
-to). Together they are what keeps the check from being dead code.
+`check_ownership.sh` was the odd one here -- everything else runs at PL0, where
+the per-resource ownership model was invisible by construction, so its two
+programs (`ownership.s`, `ownership_trap.s`) left PL0 on purpose. It was retired
+on 2026-12-13 with the model itself: ADR 0008 replaces PL-ring ownership with the
+RISC-V privileged architecture, the description stopped emitting owners
+(lvx-mds `2f96a08`), and with no owner to compare `PS.PL` against the check could
+no longer engage -- `$men` read back at PL1 and the PL1 write went through. A
+check that cannot fail for the right reason is worse than no check, so it went
+rather than being left red. The replacement is whatever covers CSR access
+privilege once the RISC-V personality has it, and there is nothing in between.
 
 ## Hosted programs
 

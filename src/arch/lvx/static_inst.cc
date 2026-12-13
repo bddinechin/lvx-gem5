@@ -112,11 +112,18 @@ immxCapacity(uint32_t syll)
         && immxNoExtendTable()[op])
         return 0;
 
-    switch ((syll >> 29) & 0x3) {
-      case 1:  /* LSU */
-        return ((syll >> 17) & 1) ? 1 : 2;
-      case 3:  /* ALU */
-        return (((syll >> 28) & 1) == 0 && ((syll >> 17) & 1) == 0) ? 2 : 1;
+    // Steering is bits 1..0 and the filter's two bits are 30 and 19 since the
+    // 2026-12-13 re-encoding (30..29, 28 and 17 before it).  This switch also
+    // still read ALU as steering 3 after the ALU/EXT swap earlier the same day,
+    // which dropped every ALU instruction to the `default' arm and capped its
+    // capacity at one: a 64-bit immediate pair could then be attributed to the
+    // wrong slot.  Spell the cases with the enum so the next change to the
+    // values reaches here.
+    switch (syll & 0x3) {
+      case Steer_LSU:
+        return ((syll >> 19) & 1) ? 1 : 2;
+      case Steer_ALU:
+        return (((syll >> 30) & 1) == 0 && ((syll >> 19) & 1) == 0) ? 2 : 1;
       default:
         return 1;
     }
@@ -169,8 +176,10 @@ static_assert(EXU__ == MaxBundleIssue,
               "the Exu enum and MaxBundleIssue must agree: both are the "
               "LVX issue slots, and the bundle syllable bound derives from it");
 
-inline unsigned steering(uint32_t s) { return (s >> 29) & 0x3; }
-inline unsigned exuTag(uint32_t s)   { return (s >> 27) & 0x3; }
+// Steering is the BOTTOM two bits of a syllable and the IMMX tag the two just
+// under the parallel bit; they were 30..29 and 28..27 before 2026-12-13.
+inline unsigned steering(uint32_t s) { return s & 0x3; }
+inline unsigned exuTag(uint32_t s)   { return (s >> 29) & 0x3; }
 inline bool     parallelBit(uint32_t s) { return (s >> 31) & 0x1; }
 
 // One instruction being assembled from the bundle: its main syllable plus up

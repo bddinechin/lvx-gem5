@@ -183,7 +183,7 @@ static_assert(EXU__ == MaxBundleIssue,
 // Steering is the BOTTOM two bits of a syllable and the IMMX tag the two just
 // under the parallel bit; they were 30..29 and 28..27 before 2026-12-13.
 inline unsigned steering(uint32_t s) { return s & 0x3; }
-inline unsigned exuTag(uint32_t s)   { return (s >> 29) & 0x3; }
+inline unsigned reserved2(uint32_t s) { return (s >> 29) & 0x3; }
 inline bool     parallelBit(uint32_t s) { return (s >> 31) & 0x1; }
 
 // One instruction being assembled from the bundle: its main syllable plus up
@@ -246,14 +246,15 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
     unsigned bcuInuse = 0, aluInuse = 0, auxInuse = 0, lsuInuse = 0;
     unsigned extInuse = 0;
 
-    // A tagged run, buffered in arrival order per group, split after the walk.
-    uint32_t groupImmx[4][4];
-    unsigned groupCount[4] = { 0, 0, 0, 0 };
+    // ADR 0009: an extension belongs to the nearest preceding main syllable, so
+    // ownership is a cursor set during the walk, not a tagged run split after it.
+    int lastMain = -1;
 
     auto assign = [&](Exu exu, uint32_t syll, unsigned index) {
         issued[exu].opcode = syll;
         issued[exu].nsyll = 1;
         issued[exu].opcodeIndex = index;
+        lastMain = exu;              // owner of any extensions that follow
     };
 
     // A main syllable past its steering class's slots has nowhere to issue.
@@ -274,7 +275,12 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                 bcuInuse++;
                 flags[IsControl] = true;         // a BCU slot may redirect the PC
             } else if (i == 1 && bcuInuse == 1) {
-                if (exuTag(syll) == 0) {         // BCU offset extension
+                // Bits 30..29 are 00 on a BCU extension (`reserved2', what the
+                // retired tag left) while a BCU1 main has bcucode1 there: CB 01,
+                // GOTO 10, CALL 11. CCB is 00 but is Bundling BCU0 and cannot be
+                // BCU1, so 00 is unambiguous. NOT decidable from BCU0's own bits
+                // -- a base and its `.X' differ only in the parallel bit.
+                if (reserved2(syll) == 0) {      // BCU offset extension
                     issued[EXU_BCU0].immx[0] = syll;
                     issued[EXU_BCU0].immxCount = 1;
                     issued[EXU_BCU0].nsyll = 2;
@@ -283,13 +289,22 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                     flags[IsControl] = true;
                 }
                 bcuInuse++;
-            } else {                             // IMMX for a tagged group
-                unsigned tag = exuTag(syll);
-                if (groupCount[tag] < 4)
-                    groupImmx[tag][groupCount[tag]++] = syll;
-                else if (malformed.empty())
-                    malformed = csprintf("too many IMMX syllables tagged %u",
-                                         tag);
+            } else {                             // an extension, owned by the
+                                                 // nearest preceding main
+                if (lastMain < 0) {
+                    if (malformed.empty())
+                        malformed = csprintf("syllable %u is an IMMX with no "
+                                             "preceding instruction", i);
+                } else if (issued[lastMain].immxCount >= 2) {
+                    if (malformed.empty())
+                        malformed = csprintf("more than two IMMX syllables on "
+                                             "the instruction in slot %d",
+                                             lastMain);
+                } else {
+                    IssuedInsn &own = issued[lastMain];
+                    own.immx[own.immxCount++] = syll;
+                    own.nsyll++;
+                }
             }
             // IsControl marks a bundle holding a BCU *instruction*, and only
             // that: steering 0 is also how an IMMX extension syllable for an
@@ -331,79 +346,8 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
             break;
     }
 
-    // Attribute each group's tagged run to the group's two slots.
-    //
-    // The first slot takes as many as it can, which is what an in-order
-    // consumer does and what agrees with the pins -- FULL to ALU0 and LSU0 to
-    // its own slot are both pins to a group's FIRST slot.  With the admissible
-    // counts being {0}, {0,1} or {0,2} and never {0,1,2}, descending over the
-    // first slot's admissible values and taking the first whose remainder is
-    // admissible for the second leaves at most two candidates, and a capacity
-    // of 0 eliminates one.
-    //
-    // Then each candidate is put to the decoders, which settle what a capacity
-    // read off the main syllable cannot always settle -- see immxDecodes.
-    for (unsigned tag = 0; tag < 4; tag++) {
-        unsigned r = groupCount[tag];
-        if (r == 0)
-            continue;
-
-        IssuedInsn *slot[2] = { &issued[immxTagExu0(tag)],
-                                &issued[immxTagExu0(tag) + 1] };
-        unsigned cap[2];
-        int n0 = -1;
-
-        for (int k = 0; k < 2; k++)
-            cap[k] = slot[k]->nsyll ? immxCapacity(slot[k]->opcode) : 0;
-
-        // Two passes: the capacity's own answer first, so the reading agrees
-        // with the one gas laid out and the disassembler reports, then every
-        // remaining split -- which is what rescues the main syllables whose
-        // capacity cannot be read off them exactly (see immxDecodes).
-        for (int pass = 0; pass < 2 && n0 < 0; pass++)
-            for (int t = (int)r; t >= 0; t--) {
-                unsigned a = (unsigned)t, b = r - (unsigned)t;
-
-                if (a > 2 || b > 2)
-                    continue;
-                if ((slot[0]->nsyll == 0 && a) || (slot[1]->nsyll == 0 && b))
-                    continue;
-                if (pass == 0
-                    && (!immxAdmissible(a, cap[0]) || !immxAdmissible(b, cap[1])))
-                    continue;
-                // An empty slot has nothing to decode, and its `opcode' is
-                // zero rather than a syllable, so it must not be asked.
-                if (slot[0]->nsyll
-                    && !immxDecodes(slot[0]->opcode, &groupImmx[tag][0], a))
-                    continue;
-                if (slot[1]->nsyll
-                    && !immxDecodes(slot[1]->opcode, &groupImmx[tag][a], b))
-                    continue;
-
-                n0 = t;
-                break;
-            }
-
-        // Bytes that are no bundle: say so for prepareMicro, and attribute
-        // nothing, so the slots decode as their main syllables alone.
-        if (n0 < 0) {
-            if (malformed.empty())
-                malformed = csprintf("IMMX run of %u tagged %u does not split "
-                                     "between the group's slots "
-                                     "(capacities %u, %u)",
-                                     r, tag, cap[0], cap[1]);
-            continue;
-        }
-
-        unsigned at = 0;
-        for (int k = 0; k < 2; k++) {
-            unsigned n = k == 0 ? (unsigned)n0 : r - (unsigned)n0;
-            for (unsigned j = 0; j < n; j++, at++)
-                slot[k]->immx[j] = groupImmx[tag][at];
-            slot[k]->immxCount = n;
-            slot[k]->nsyll += n;
-        }
-    }
+    // No post-walk attribution: ADR 0009 made ownership adjacency, so each
+    // extension was attached to its main during the walk.
 
     // Emit instructions in issue order; assemble each one's syllable buffer
     // (opcode then its IMMX words) and decode opcode + operands.

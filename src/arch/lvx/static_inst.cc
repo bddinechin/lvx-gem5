@@ -67,110 +67,19 @@ enum Exu
 // The first slot of the pair an IMMX tag names.
 inline Exu immxTagExu0(unsigned tag) { return (Exu)(EXU_ALU0 + (tag << 1)); }
 
-// Which Opcodes have no extended form, generated from the description by
-// BE/GEM5/BIN/immx-capacity.pl.
-//
-// The ISS picks its decoder by the instruction's syllable count, so it has to
-// know from the main syllable alone how many extensions that instruction may
-// carry -- before it has an Opcode to ask.  Binutils resolves the same
-// circularity with LVX_OPCODE_FLAG_NOIMMX, which gas reads off the opcode it
-// just assembled; BE/GEM5's Opcode.def has no flags field, so the same bit is
-// generated here, indexed by the Opcode enum.
-//
-// Decode_Decoding_simple on the main syllable alone is the inverse of
-// one-syllable encoding, so it names the very opcode gas read the flag from --
-// no table order comes into it, which is what a mask/match scan could not
-// promise (see the generator's header).
-const std::vector<bool> &
-immxNoExtendTable()
-{
-    static const std::vector<bool> table = [] {
-        static const unsigned ids[] = {
-#define ImmxNoExtend(OPCODE) (unsigned)OPCODE,
-#include "arch/lvx/generated/immx_capacity.inc"
-        };
-        std::vector<bool> t((size_t)Opcode__NUM, false);
-        for (unsigned id : ids)
-            if (id < (unsigned)Opcode__NUM)
-                t[id] = true;
-        return t;
-    }();
-    return table;
-}
-
-// How many extension syllables the instruction at this main syllable carries,
-// which is 0 or exactly its capacity and never anything between: an
-// instruction holding an s10 immediate takes either none or two (10 + 27 + 27
-// is exactly 64), one without takes either none or one.  The s10 bit is read
-// out of the syllable, as in binutils' lvx_immx_capacity.
-unsigned
-immxCapacity(uint32_t syll)
-{
-    uint32_t words[MaxInstSyllables] = { syll };
-    Opcode op = Decode_Decoding_simple(words);
-
-    if (op != Opcode__UNDEF && (unsigned)op < (unsigned)Opcode__NUM
-        && immxNoExtendTable()[op])
-        return 0;
-
-    // The filter's two bits are the high bit of the family's primary opcode
-    // field (lsucode1/alucode1, bits 30..29) and the ALU's one-bit exubit28.
-    // Both moved on 2026-12-13 when that opcode field went from 19..18 to
-    // 30..29, so the pair has been (17, 28), then (19, 30), and is now
-    // (28, 30) -- derive it from the description after a recoding rather than
-    // carrying the numbers over.  This switch also still read ALU as steering 3
-    // after the ALU/EXT swap, which dropped every ALU instruction to the
-    // `default' arm and capped its capacity at one: a 64-bit immediate pair
-    // could then be attributed to the wrong slot.  Spell the cases with the
-    // enum so the next change to the values reaches here.
-    switch (syll & 0x3) {
-      case Steer_LSU:
-        return ((syll >> 30) & 1) ? 1 : 2;
-      case Steer_ALU:
-        return (((syll >> 30) & 1) == 0 && ((syll >> 28) & 1) == 0) ? 2 : 1;
-      default:
-        return 1;
-    }
-}
-
-// An instruction of capacity CAP may carry N extensions.
-inline bool
-immxAdmissible(unsigned n, unsigned cap)
-{
-    return n == 0 || (n == cap && n > 0);
-}
-
-// Decode MAIN with N extension syllables and say whether it is an instruction
-// at all.
-//
-// This is what the ISS has that the disassembler's capacity scan only
-// approximates: the generated decoders ARE the encoding's inverse, one per
-// syllable count, so a split that decodes is a split the encoding admits.  The
-// capacity above is a FUNCTION OF THE MAIN SYLLABLE ALONE and cannot always be
-// exact, because two formats may pin disjoint bits and so both match one word
-// -- lvx-2's FLOATWQ (one syllable) and FCOMPNWQ's s032 form (two) are such a
-// pair, and binutils resolves them by the order of its opcode table, which is
-// a convention rather than a fact about the encoding.  So the capacity
-// proposes and this disposes.
-bool
-immxDecodes(uint32_t main, const uint32_t *immx, unsigned n)
-{
-    uint32_t words[MaxInstSyllables] = { main };
-
-    if (n >= MaxInstSyllables)
-        return false;
-
-    for (unsigned j = 0; j < n; j++)
-        words[1 + j] = immx[j];
-
-    Opcode op;
-    switch (n + 1) {
-      case 1:  op = Decode_Decoding_simple(words); break;
-      case 2:  op = Decode_Decoding_double(words); break;
-      default: op = Decode_Decoding_triple(words); break;
-    }
-    return op != Opcode__UNDEF;
-}
+// ADR 0009 retired the per-slot extension-capacity rule, and nothing replaced it.
+// immxCapacity read, from a main syllable alone, whether an instruction could
+// take two extensions; immxAdmissible said which counts a capacity admits ({0},
+// {0,1} or {0,2}, never {0,1,2}, which is what made a tagged run of r
+// resolvable); immxDecodes put each candidate split to the generated decoders,
+// because a capacity read off the main syllable cannot always settle it -- 142
+// of the 151 extension-bearing Formats are bit-identical to their unextended
+// base; and immxNoExtendTable, generated into immx_capacity.inc by
+// BE/GEM5/BIN/immx-capacity.pl, supplied capacity 0, the one case the bits could
+// not give.  The whole stack existed to answer "how many extensions does this
+// main syllable own" before there was an Opcode to ask.  Ownership is adjacency
+// now, so the answer is how many extension syllables follow it, and the
+// generator went with the code (lvx-mds).
 
 // This enum and types.hh's MaxBundleIssue are the same ten issue slots counted
 // twice.  MaxBundleSyllables is derived from that count, so letting them drift

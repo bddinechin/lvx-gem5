@@ -35,8 +35,9 @@ namespace LvxISA
 namespace
 {
 
-// Syllable fields. Steering is bits 30..29, IMMX tag is bits 28..27, and the
-// parallel bit (bit 31) is 1 while more syllables follow in the bundle.
+// Syllable fields. Steering is bits 1..0 and the IMMX tag bits 30..29 (see the
+// accessors below); on a main syllable 30..29 is the LSU/ALU/EXT primary opcode
+// field. The parallel bit (bit 31) is 1 while more syllables follow in the bundle.
 //
 // NOTE: the steering values are those of the real encoding / binutils
 // disassembler (0=BCU, 1=LSU, 2=ALU, 3=EXT). ALU and EXT were swapped in the

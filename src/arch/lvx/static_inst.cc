@@ -853,7 +853,8 @@ LvxStaticInst::finishBundle(ExecContext *xc, BundleExec &be) const
     // count 0 is skipped at LOOPDO setup, so the zero-count infinite loop of
     // KVX cannot arise here.
     bool loopBack = false;
-    if (misc_reg::ps::hwLoopEnabled() && !branched &&
+    if (misc_reg::hwloop::enabled(tc->readMiscRegNoEffect(misc_reg::MLVXLOOP)) &&
+        !branched &&
         fallThrough == tc->readMiscRegNoEffect(misc_reg::LE)) {
         uint64_t lc = tc->readMiscRegNoEffect(misc_reg::LC);
         if (lc > 1) {

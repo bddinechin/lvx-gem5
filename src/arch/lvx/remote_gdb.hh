@@ -98,16 +98,25 @@ inline constexpr Reg regs[] = {
 
     { "pc",      "code_ptr", NotAnSfr },
 
-    { "ps",      "uint64", LVX_SFR_PS },      /* processor status            */
     { "ra",      "code_ptr", LVX_SFR_RA },    /* return address              */
+    { "cs",      "uint64", LVX_SFR_CS },      /* compute status / FP flags   */
     { "ls",      "code_ptr", LVX_SFR_LS },    /* hardware-loop start         */
     { "le",      "code_ptr", LVX_SFR_LE },    /* hardware-loop end           */
     { "lc",      "uint64", LVX_SFR_LC },      /* hardware-loop count         */
-    { "spc",     "code_ptr", LVX_SFR_SPC },   /* saved PC                    */
-    { "ev",      "uint64", LVX_SFR_EV },      /* exception vector            */
-    { "ea_pl0",  "uint64", LVX_SFR_EA_PL0 },  /* exception address, PL0      */
-    { "es_pl0",  "uint64", LVX_SFR_ES_PL0 },  /* exception syndrome, PL0     */
-    { "ev_pl0",  "uint64", LVX_SFR_EV_PL0 },  /* exception vector, PL0       */
+
+    /* Six registers used to follow -- ps, spc, ev, ea_pl0, es_pl0, ev_pl0 --
+     * and all six are retired with the PL-ring model (ADR 0008): the processor
+     * status, the saved PC, and the per-ring exception vector/address/syndrome
+     * banks.  Their replacements are CSRs (mstatus, mepc, mcause, mtval,
+     * mtvec), which are not exposed here yet: they have no dwarfId, so the
+     * generated tdep does not name them either, and inventing a numbering on
+     * one side alone is how the two descriptions come to disagree.  Exposing
+     * them is Gate B, together with the privilege the debugger would need to
+     * read them.
+     *
+     * `cs` is new in their place and is not a replacement for any of them: it
+     * carries the FP status flags, it has always had a dwarfId, and SE-mode FP
+     * programs are the stub's main user. */
 };
 
 inline constexpr size_t NumRegs = sizeof(regs) / sizeof(regs[0]);

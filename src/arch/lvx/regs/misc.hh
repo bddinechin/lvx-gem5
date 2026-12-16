@@ -8,6 +8,7 @@
 #ifndef __ARCH_LVX_REGS_MISC_HH__
 #define __ARCH_LVX_REGS_MISC_HH__
 
+#include "arch/lvx/generated/lvx_csrs.h"
 #include "arch/lvx/lvx_registers.h"
 #include "cpu/reg_class.hh"
 #include "debug/LvxRegs.hh"
@@ -38,7 +39,9 @@ namespace misc_reg
 // been confirmed, and RA and CS turned out to be unused besides.)
 enum : RegIndex
 {
-    PS = LVX_SFR_PS, // $s1 processor status  (bitfield; SE mode models PS.HLE only)
+    // Hardware-loop control (MLVXLOOP.HLE); see namespace hwloop below.
+    MLVXLOOP = LVX_SRS_MLVXLOOP,
+
     LS = LVX_SFR_LS, // $s7 hardware-loop start PC   (LOOPDO)
     LE = LVX_SFR_LE, // $s8 hardware-loop end PC     (LOOPDO)
     LC = LVX_SFR_LC, // $s9 hardware-loop iteration count (LOOPDO)
@@ -53,34 +56,39 @@ enum : RegIndex
     NumRegs = LVX_SFR_COUNT
 };
 
-// Processor Status (PS) is a bitfield *Control* storage in the MDS behavior,
-// not an SFR. SE-mode user code observes almost none of it, but PS.HLE (bit 5,
-// hardware-loop enable) gates LOOPDO: with it clear the instruction throws an
-// OPCODE trap. We model SE mode as "hardware loops always enabled" — HLE set,
-// everything else zero. Both the PS-read shim (Layer B) and the bundle
-// loop-back engine (Layer C) key off this single value.
-namespace ps
+// Hardware loops are enabled by MLVXLOOP.HLE, and in SE mode nothing sets it.
+//
+// HLE gates LOOPDO: with it clear the instruction raises an illegal-instruction
+// trap.  It resets to 0 because M-mode firmware is what enables hardware loops
+// for U-mode code (ADR 0003), and in SE mode the ISS *is* that firmware -- so
+// Isa::initState sets the bit once at startup and the generated behaviour then
+// reads it out of ordinary MLVXLOOP storage, with no shim in the read path.
+//
+// This replaces a forced PS.HLE: PS was the pre-ADR-0008 processor-status
+// bitfield, and the shim used to OR a constant SE_MODE_VALUE into every read of
+// it.  The register, the ring field PS.PL it also carried, and the RISC-V
+// personality select PS.RV are all retired; the loop-enable bit lives in
+// MLVXLOOP and is real storage.
+//
+// The address and the bit position are facts of the description and are not
+// written here: generated/lvx_csrs.h carries them.
+namespace hwloop
 {
-enum : unsigned
+
+// What SE-mode reset leaves in MLVXLOOP: hardware loops enabled, nothing else.
+inline constexpr uint64_t SE_MODE_MLVXLOOP = LVX_FIELD_MLVXLOOP_HLE_MASK;
+
+// Whether hardware loops are enabled, given MLVXLOOP's value.  Both callers --
+// the fetch redirect and the bundle loop-back -- already hold a thread context,
+// so this reads real storage rather than answering from a constant the way the
+// forced PS.HLE did.
+inline bool
+enabled(uint64_t mlvxloop)
 {
-    HLE_BIT = LVX_SFR_PS_HLE_SHIFT, // PS.HLE -- hardware-loop enable
+    return (mlvxloop & LVX_FIELD_MLVXLOOP_HLE_MASK) != 0;
+}
 
-    // PS.PL -- the protection ring the code is running in, PL0 the most
-    // privileged. SE mode leaves it at 0, so every system-register
-    // ownership check passes; the check is still made (see shim.cc).
-    PL_SHIFT = LVX_SFR_PS_PL_SHIFT,
-    PL_WIDTH = LVX_SFR_PS_PL_WIDTH,
-
-    // PS.RV -- selects the RISC-V (RV64G) execution personality. When set, the
-    // core fetches/decodes fixed-32-bit RISC-V rather than VLIW bundles.
-    RV_BIT = LVX_SFR_PS_RV_SHIFT,
-};
-
-inline constexpr uint64_t SE_MODE_VALUE = (uint64_t{1} << HLE_BIT);
-
-inline constexpr bool hwLoopEnabled() { return (SE_MODE_VALUE >> HLE_BIT) & 1; }
-
-} // namespace ps
+} // namespace hwloop
 
 } // namespace misc_reg
 

@@ -137,12 +137,18 @@ bool Behavior_tailcomp(void *, uint8_t /*lanecount*/, uint64_t, uint8_t /*lane*/
 
 int256_t Behavior_readFromStorage_PC (void *, unsigned, unsigned, unsigned, unsigned);
 int256_t Behavior_readFromStorage_NPC(void *, unsigned, unsigned, unsigned, unsigned);
-int256_t Behavior_readFromStorage_PS (void *, unsigned, unsigned, unsigned, unsigned);
 int256_t Behavior_readFromStorage_CS (void *, unsigned, unsigned, unsigned, unsigned);
+/* Writing the PC is a redirect; CSRRW on the $pc alias is the only writer. */
+void    Behavior_writeToStorage_PC  (void *, unsigned, unsigned, unsigned, unsigned, int256_t);
+/* PRV: the 2-bit current-privilege Control storage that replaced the PS.PL ring
+ * field.  SE mode reads U and drops the write -- see shim.cc. */
+int256_t Behavior_readFromStorage_PRV(void *, unsigned, unsigned, unsigned, unsigned);
+void    Behavior_writeToStorage_PRV (void *, unsigned, unsigned, unsigned, unsigned, int256_t);
 void    Behavior_writeToStorage_CS  (void *, unsigned, unsigned, unsigned, unsigned, int256_t);
 int256_t Behavior_readFromStorage_SFR(void *, unsigned, unsigned, unsigned, unsigned);
 /* SRS: unified system-register storage (shares SFR numbering). Post SFR->SRS
- * refactor this is the main system-register access path (PS, CS, LS/LE/LC...). */
+ * refactor this is the main system-register access path (CS, LS/LE/LC, and
+ * every M-mode CSR: MSTATUS 169, MTVEC 170, MEPC 171, ...). */
 int256_t Behavior_readFromStorage_SRS(void *, unsigned, unsigned, unsigned, unsigned);
 /* GRS: the general-register storage, read by a *constant* index rather than
  * through an operand -- which only RISC-V ECALL does today (the call number is

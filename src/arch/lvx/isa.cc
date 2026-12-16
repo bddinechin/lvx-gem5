@@ -50,12 +50,18 @@ void
 ISA::clear()
 {
     std::fill(miscRegFile.begin(), miscRegFile.end(), 0);
+
+    // MLVXLOOP.HLE resets to 0 because M-mode firmware is what enables hardware
+    // loops for U-mode code (ADR 0003).  SE mode has no firmware, so the ISS is
+    // it: enable them here, once, and every read of the bit afterwards goes to
+    // ordinary storage.  This is the one place SE mode stands in for M-mode.
+    miscRegFile[misc_reg::MLVXLOOP] = misc_reg::hwloop::SE_MODE_MLVXLOOP;
 }
 
 bool
 ISA::fetchRedirect(PCStateBase &next_pc) const
 {
-    if (!misc_reg::ps::hwLoopEnabled())
+    if (!misc_reg::hwloop::enabled(readMiscRegNoEffect(misc_reg::MLVXLOOP)))
         return false;
     if (next_pc.instAddr() != readMiscRegNoEffect(misc_reg::LE))
         return false;

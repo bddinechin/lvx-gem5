@@ -688,6 +688,21 @@ Execute::issue(ThreadID thread_id)
                 *inst, thread.streamSeqNum);
             issued = true;
             discarded = true;
+        } else if (!thread.inFlightInsts->canReserve()) {
+            /* The in-flight queue is full: wait for commit to free a slot.
+             *  With blocking FUs this never fires -- a stalled FU refuses the
+             *  issue first, and the queue is sized from the FU depths -- but
+             *  nonBlockingFuncUnits lets an instruction leave its FU before
+             *  commit takes it, and then nothing else bounds the queue.  A
+             *  store-bound loop (crt0's 1 MiB .heap clear, whose stores retire
+             *  one every two or more cycles against one bundle issued a cycle)
+             *  ran issue hundreds of thousands of instructions ahead of
+             *  commit, warned once per push, and grew without limit.  Commit
+             *  is the bottleneck whenever this fires, so the stall costs no
+             *  cycle that commit would not have cost anyway.  */
+            DPRINTF(MinorExecute, "Can't issue inst: %s as the in-flight"
+                " queue is full\n", *inst);
+            issued = false;
         } else {
             /* Try and issue an instruction into an FU, assume we didn't and
              * fix that in the loop */

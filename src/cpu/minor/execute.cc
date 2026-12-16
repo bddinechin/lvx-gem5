@@ -1958,6 +1958,10 @@ Execute::evaluate()
         }
     }
 
+    /* Drain the store buffer last, once commit has sent this cycle's loads:
+     *  see LSQ::stepStoreBuffer. */
+    lsq.stepStoreBuffer();
+
     /* A taken branch's bubble is itself a reason to tick: issue is held off
      * until a cycle that has to arrive.  Without this the CPU can go to
      * sleep mid-bubble with nothing else pending -- the front end squashed

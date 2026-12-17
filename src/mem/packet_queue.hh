@@ -104,6 +104,15 @@ class PacketQueue : public Drainable
      */
     bool forceOrder;
 
+    /**
+     * Send every packet that is ready at the current tick in that tick,
+     * rather than one per tick.  schedSendEvent's "+1" spaces packets due
+     * at the same tick a tick apart, so the second of two same-cycle cache
+     * hits reaches a clock-edge consumer (the Minor LSQ) a cycle late.
+     * Off by default: only a queue that opts in changes its timing.
+     */
+    bool sendSameTick = false;
+
   protected:
 
     /** Label to use for print request packets label stack. */
@@ -219,6 +228,9 @@ class PacketQueue : public Drainable
       * check.
       */
     void disableSanityCheck() { _disableSanityCheck = true; }
+
+    /** See sendSameTick. */
+    void setSendSameTick(bool v) { sendSameTick = v; }
 
     DrainState drain() override;
 };

@@ -207,6 +207,14 @@ PacketQueue::sendDeferredPacket()
     // type of queue
     waitingOnRetry = !sendTiming(dp.pkt);
 
+    // An opted-in queue also sends what is due at this same tick, rather
+    // than leaving it for schedSendEvent to push to curTick() + 1.
+    while (sendSameTick && !waitingOnRetry && deferredPacketReady()) {
+        dp = transmitList.front();
+        transmitList.pop_front();
+        waitingOnRetry = !sendTiming(dp.pkt);
+    }
+
     // if we succeeded and are not waiting for a retry, schedule the
     // next send
     if (!waitingOnRetry) {

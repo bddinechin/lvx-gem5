@@ -190,6 +190,10 @@ class LSQ : public Named
 
         LSQRequestState state;
 
+        /** The cycle this store entered the store buffer.  It is not sent
+         *  to memory in that same cycle: see LSQ::stepStoreBuffer. */
+        Cycles storeBufferInsertCycle = Cycles(0);
+
       protected:
         /** BaseMMU::Translation interface */
         void markDelayed() { isTranslationDelayed = true; }
@@ -661,8 +665,21 @@ class LSQ : public Named
      *
      *  Steppable actions include deferred actions which couldn't be
      *  cascaded on the end of a memory response/TLB response event
-     *  because of resource congestion. */
+     *  because of resource congestion.  The store buffer is not stepped
+     *  here: see stepStoreBuffer. */
     void step();
+
+    /** Drain the store buffer for this cycle.  Execute calls it at the end
+     *  of evaluate, after commit has sent this cycle's loads, rather than
+     *  from step() at its start.  The D-cache's response queue sends one
+     *  packet per tick (PacketQueue::schedSendEvent's "+1"), so of two
+     *  accesses that hit in the same cycle the one sent second answers a
+     *  tick after the edge, and the LSQ, which looks at the edges, sees it
+     *  a whole cycle late.  Sent first, the store took that slot from the
+     *  load that commit was waiting on; sent second, it delays only its own
+     *  WriteResp, which nothing waits for.  A store inserted this cycle
+     *  still waits for the next one, as it did when the drain ran first. */
+    void stepStoreBuffer();
 
     /** Is their space in the request queue to be able to push a request by
      *  issuing an isMemRef instruction */

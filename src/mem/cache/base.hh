@@ -270,6 +270,10 @@ class BaseCache : public ClockedObject
 
         bool isBlocked() const { return blocked; }
 
+        /** Send responses due at the same tick together (Cache.py's
+         *  same_tick_responses; PacketQueue::sendSameTick). */
+        void setSendSameTick(bool v) { queue.setSendSameTick(v); }
+
       protected:
 
         CacheResponsePort(const std::string &_name, BaseCache& _cache,

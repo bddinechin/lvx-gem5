@@ -132,6 +132,12 @@ class BaseCache(ClockedObject):
         False, "Whether to access tags and data sequentially"
     )
 
+    same_tick_responses = Param.Bool(
+        False,
+        "Send CPU-side responses due at the same tick in that tick, rather "
+        "than one per tick",
+    )
+
     cpu_side = ResponsePort("Upstream port closer to the CPU and/or device")
     mem_side = RequestPort("Downstream port closer to memory")
 

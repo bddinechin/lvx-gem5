@@ -748,6 +748,7 @@ LSQ::StoreBuffer::insert(LSQRequestPtr request)
     DPRINTF(MinorMem, "Pushing store: %s into store buffer\n", request);
 
     numUnissuedAccesses++;
+    request->storeBufferInsertCycle = lsq.cpu.curCycle();
 
     if (request->state != LSQRequest::Complete)
         request->setState(LSQRequest::StoreInStoreBuffer);
@@ -887,6 +888,13 @@ LSQ::StoreBuffer::step()
 
             if (request->isBarrier() && request->isComplete()) {
                 /* Give up at barriers */
+                issued = false;
+            } else if (request->storeBufferInsertCycle ==
+                lsq.cpu.curCycle())
+            {
+                /* Inserted by this cycle's commit: it goes next cycle, as
+                 *  it did when the drain ran before commit.  Stop here, so
+                 *  the stores still leave in order. */
                 issued = false;
             } else if (!(request->state == LSQRequest::StoreBufferIssuing &&
                 request->sentAllPackets()))
@@ -1478,7 +1486,11 @@ LSQ::step()
      *  them */
     if (!requests.empty())
         tryToSendToTransfers(requests.front());
+}
 
+void
+LSQ::stepStoreBuffer()
+{
     storeBuffer.step();
 }
 

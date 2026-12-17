@@ -134,6 +134,17 @@ else:
     # (LvxCPU.py's LSQ sizing): with the default 4, no more than four misses
     # could be outstanding however deep the core's queue.
     cpu.dcache = _L1(size="32kB", mshrs=32)
+    # The two loads of one bundle hit in the same cycle, and the cache's
+    # response queue otherwise answers them a tick apart, so the Minor LSQ
+    # (which looks on clock edges) saw the second a cycle late: +1 cycle per
+    # two-load bundle, an ISS artefact.  LVX_SAME_TICK=0 restores the old
+    # timing for an A/B comparison.  An ISS built before the parameter
+    # existed rejects the assignment, and keeps its old timing.
+    if os.environ.get("LVX_SAME_TICK", "1") != "0":
+        try:
+            cpu.dcache.same_tick_responses = True
+        except AttributeError:
+            pass
     cpu.icache.cpu_side = cpu.icache_port
     cpu.dcache.cpu_side = cpu.dcache_port
     system.l2bus = L2XBar()

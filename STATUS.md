@@ -76,23 +76,26 @@ instead of a stub. Implemented:
   syscall set, plus `branch_info`, `srhpc_update`, `bcucond`, `intcomp_32/64`,
   `ccbcomp`, `get`, and the `get/set/wfxl/wfxm_check_access` permission checks,
   implementing the LVX scalar-integer control/compare semantics.
-- **System-register ownership** (`shim.cc`): the four
-  `*_check_access` helpers are the real per-bit-field privilege check, not the
-  `return true` they used to be — the current ring (PS.PL) against the ring that
-  owns each field, with the field's `rerror`/`werror` deciding what a refusal
-  means (read through, read as zero, drop the write, or trap). The table comes
-  from MDS (`generated/ownership.inc`, from `MDS/BE/GEM5/BIN/ownership.pl` over
-  `Register@raccess/@waccess` and `BitField@owners/@rerror/@werror`); the walk
-  mirrors KVX's `Behavior_default_check_access`. SE mode runs at PL0, so nothing
-  the ISS runs today can be refused. A refusal that the description says is a
-  trap panics: SE mode has no ring to divert it to.
-  **The walk is now unreachable and on its way out.** ADR 0008 replaces PL-ring
-  ownership with the RISC-V privileged architecture, and the description stopped
-  emitting owners on 2026-12-13 (lvx-mds `2f96a08`), so `ownership.inc`'s OWNER
-  table is empty -- which `shim.cc` compiles with three `-Warray-bounds`
-  warnings. `tests/lvx/diff/check_ownership.sh` and its two PL1 programs were
-  retired the same day, because with no owners the check could not engage.
-  Removing the helpers' bodies and the generator is the rest of ADR 0008.
+- **System-register ownership** — **gone** (2026-12-16/17, lvx-gem5
+  `25c8e2d`, lvx-mds `0f035eb`). `shim.cc` used to carry a per-bit-field
+  privilege check: the current ring (PS.PL) against the ring owning each field,
+  with the field's `rerror`/`werror` deciding what a refusal meant (read
+  through, read as zero, drop the write, or trap), over three generated tables
+  from `generated/ownership.inc`, and reached through four
+  `Behavior_*_check_access` entry points. Some 245 lines, mirroring KVX's
+  `Behavior_default_check_access`.
+  ADR 0008 retired the PL-ring model, and the regenerated behaviour calls none
+  of those entry points, so the walk described nothing and nothing read it. It
+  is deleted rather than ported; `ownership.pl` and `ownership.inc` with it, and
+  `generated/lvx_csrs.h` took the product slot. `Behavior_get` survives because
+  the description still routes an SFR read through it, but it no longer masks:
+  there is no ring to hide a field from.
+  The staged signposts are worth keeping: the description stopped emitting
+  owners on 2026-12-13 (lvx-mds `2f96a08`), leaving an empty OWNER table and
+  three `-Warray-bounds` warnings, and `tests/lvx/diff/check_ownership.sh` with
+  its two PL1 programs went the same day, the check no longer being able to
+  engage. What replaces the per-field check belongs to the trap path, which is
+  Gate B — see `docs/riscv-privileged-handoff.md`.
 - **Floating point** (`shim_fp.cc`, over Berkeley SoftFloat in `ext/softfloat`,
   RISC-V specialization): the **complete scalar f16/f32/f64 surface** —
   arithmetic (add/sub/mul/fma/div/sqrt/rint), min/max (all four RISC-V variants),

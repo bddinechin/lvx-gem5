@@ -124,6 +124,8 @@ BaseCache::BaseCache(const BaseCacheParams &p, unsigned blk_size)
     // eventually require a writeback, and we do not check the write
     // buffer before committing to an MSHR
 
+    cpuSidePort.setSendSameTick(p.same_tick_responses);
+
     // forward snoops is overridden in init() once we can query
     // whether the connected requestor is actually snooping or not
 

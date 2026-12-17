@@ -51,9 +51,16 @@ enum : RegIndex
     // a write establishes.  See readFrcc in shim.cc.
     FRCC = LVX_SFR_FRCC,
 
-    // The whole SFR address space, not just the named registers: most indices
-    // are unnamed. Was hand-set to 256, which is half of it.
-    NumRegs = LVX_SFR_COUNT
+    // The whole SRS address SPACE, which is what this array is indexed by.
+    //
+    // Not LVX_SFR_COUNT: that is how many registers the SFR *file* holds (64
+    // since the file became the $s window and the CSRs left it), while the
+    // generated behaviour addresses SRS by address and reaches 225 -- every
+    // M-mode CSR lives above the file's count.  Sizing by the register count
+    // was already wrong before the rework, when the count was 171 and the
+    // addresses ran to 255; nothing caught it because no validation program
+    // executes a CSR instruction.  LVX_SRS_COUNT is Storage@count for SRS.
+    NumRegs = LVX_SRS_COUNT
 };
 
 // Hardware loops are enabled by MLVXLOOP.HLE, and in SE mode nothing sets it.

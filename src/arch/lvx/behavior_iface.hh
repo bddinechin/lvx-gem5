@@ -29,6 +29,22 @@ Opcode Decode_Decoding_riscv(const void *buffer);
 extern const Behavior lvx_Opcode_Behavior[][3];
 extern const unsigned lvx_Opcode_Behavior_num;
 
+// Events (from behavior.c): the processor-level actions that are not
+// instructions -- trap entry, interrupt acceptance, reset and the return that
+// pairs with trap entry (ADR 0010).  Each is the description's own statement of
+// the state transition, compiled: trap writes mepc, mcause, mtval, mstatus's
+// MPIE/MPP/MIE, $mlvxtsp and the hardware-loop enable pair, then redirects NPC
+// to mtvec with its MODE bits cleared.
+//
+// `this' is the BehaviorContext, as for any generated body.  A redirect reaches
+// the port through the context's nextPC, the same way a branch does, so taking a
+// trap is an NPC write and not a separate mechanism.
+void lvx_event_trap(void *, Processor, uint64_t /*cause*/, uint64_t /*tval*/,
+                    uint64_t /*syllable*/);
+void lvx_event_interrupt(void *, Processor, uint64_t /*cause*/);
+void lvx_event_reset(void *, Processor);
+void lvx_event_return(void *, Processor);
+
 } // extern "C"
 
 namespace gem5

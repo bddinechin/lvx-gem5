@@ -8,6 +8,7 @@
 #ifndef __ARCH_LVX_ISA_HH__
 #define __ARCH_LVX_ISA_HH__
 
+#include <array>
 #include <vector>
 
 #include "arch/generic/isa.hh"
@@ -37,11 +38,24 @@ class ISA : public BaseISA
     // for why it is here and not on the StaticInst.
     BundleExec _bundleExec;
 
+    // The eight Sdtrig triggers.  tselect selects one and tdata1/tdata2 are
+    // windows onto it (misc_reg::trigger); the shim's readSfr/writeSfr do the
+    // windowing, because the generated behaviour reaches CSRs through
+    // readMiscRegNoEffect and never through readMiscReg.
+    struct Trigger { RegVal tdata1 = 0; RegVal tdata2 = 0; };
+    std::array<Trigger, misc_reg::trigger::NumTriggers> triggers;
+
   public:
+    Trigger &triggerAt(unsigned i) { return triggers[i]; }
+    const Trigger &triggerAt(unsigned i) const { return triggers[i]; }
+
     BundleExec &bundleExec() { return _bundleExec; }
     using Params = LvxISAParams;
 
     ISA(const Params &p);
+
+    // An armed execute trigger matching this address, or ~0u for none.
+    unsigned matchingExecuteTrigger(Addr addr) const;
 
     PCStateBase *
     newPCState(Addr new_inst_addr = 0) const override

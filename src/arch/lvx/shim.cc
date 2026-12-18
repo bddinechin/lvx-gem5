@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "arch/lvx/generated/lvx_stages.h"
+#include "arch/lvx/isa.hh"
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/regs/misc.hh"
 #include "arch/lvx/regs/vec.hh"
@@ -139,11 +140,39 @@ commitGpr(BehaviorContext *ctx, int id, uint64_t val)
 // readSfrFromStorage_SRS, so handling it in the latter missed the GET path
 // entirely -- and handling it in both would have added the cycle count twice
 // on one of them.
+// tdata1 and tdata2 are WINDOWS onto trigger[tselect], not storage of their own
+// -- that is Sdtrig's model and the reason there is one of each architecturally
+// for eight triggers (ADR 0011).  The bank lives on the ISA (isa.hh); these two
+// functions are where the indirection happens, because the generated behaviour
+// reaches every CSR through readMiscRegNoEffect and never through readMiscReg,
+// so windowing in ISA::readMiscReg would not be seen by a csrrw at all.
+//
+// tselect out of range reads and writes as if it selected trigger 0 rather than
+// faulting: the Debug Specification has an out-of-range tselect read back as a
+// legal value, and a 3-bit field over 8 triggers cannot go out of range anyway.
+// The clamp is here so that widening the bank later cannot index off the end.
+static inline ISA *
+lvxIsa(ThreadContext *tc)
+{
+    return static_cast<ISA *>(tc->getIsaPtr());
+}
+
+static inline unsigned
+selectedTrigger(ThreadContext *tc)
+{
+    uint64_t sel = tc->readMiscRegNoEffect(misc_reg::TSELECT);
+    return sel < misc_reg::trigger::NumTriggers ? unsigned(sel) : 0;
+}
+
 static inline uint64_t
 readSfr(ThreadContext *tc, unsigned idx)
 {
     if (idx == misc_reg::FRCC)
         return tc->getCpuPtr()->curCycle() + tc->readMiscRegNoEffect(idx);
+    if (idx == misc_reg::TDATA1)
+        return lvxIsa(tc)->triggerAt(selectedTrigger(tc)).tdata1;
+    if (idx == misc_reg::TDATA2)
+        return lvxIsa(tc)->triggerAt(selectedTrigger(tc)).tdata2;
     return tc->readMiscRegNoEffect(idx);
 }
 
@@ -152,6 +181,14 @@ writeSfr(ThreadContext *tc, unsigned idx, uint64_t val)
 {
     if (idx == misc_reg::FRCC) {
         tc->setMiscReg(idx, val - tc->getCpuPtr()->curCycle());
+        return;
+    }
+    if (idx == misc_reg::TDATA1) {
+        lvxIsa(tc)->triggerAt(selectedTrigger(tc)).tdata1 = val;
+        return;
+    }
+    if (idx == misc_reg::TDATA2) {
+        lvxIsa(tc)->triggerAt(selectedTrigger(tc)).tdata2 = val;
         return;
     }
     tc->setMiscReg(idx, val);
@@ -1235,6 +1272,90 @@ Behavior_throw_MISALIGN(void *self, uint64_t addr, uint8_t size)
           "DMIS trap to",
           (unsigned long long)addr, (unsigned long long)ctx->instPC,
           (unsigned)size);
+}
+
+// mtvec's WARL: MODE is legal in {0, 1} -- direct and vectored -- and a vectored
+// BASE is 256-byte aligned.
+//
+// The alignment is LVX's own requirement, not RISC-V's (which asks only for
+// 4-byte): vectored delivery jumps to BASE + 4*cause, and with causes running to
+// 63 the whole vector table has to sit inside one 256-byte block for the
+// addition not to escape it.  So it is enforced only when MODE says vectored --
+// a direct BASE has no table after it and needs no room.
+//
+// An illegal MODE keeps the old MODE rather than being masked to a legal one,
+// which is the WARL convention the other legalisers follow; a misaligned
+// vectored BASE is aligned DOWN, because keeping the old BASE while taking the
+// new MODE would silently point the vector table at the previous handler.
+uint64_t
+Behavior_mtvec_legalise(void * /*self*/, uint64_t old, uint64_t written)
+{
+    constexpr uint64_t ModeMask = LVX_FIELD_MTVEC_MODE_MASK;
+    constexpr uint64_t ModeDirect = 0;
+    constexpr uint64_t ModeVectored = 1;
+    // 256-byte alignment over the whole register, MODE bits included: the two
+    // low bits are MODE and are preserved separately below.
+    constexpr uint64_t VectoredAlign = 0xffULL;
+
+    uint64_t value = written;
+
+    const uint64_t mode = value & ModeMask;
+    if (mode != ModeDirect && mode != ModeVectored)
+        value = (value & ~ModeMask) | (old & ModeMask);
+
+    if ((value & ModeMask) == ModeVectored)
+        value = (value & ~VectoredAlign) | ModeVectored;
+
+    return value;
+}
+
+// tdata1's WARL, the Sdtrig constraint ADR 0011 states: TYPE is legal in
+// {3 icount, 6 mcontrol6} so that tinfo's constant 0x48 cannot be made to lie,
+// and ACTION is 0 in both types, there being no debug mode to enter -- a
+// trigger with action 1 would arm a firing that has nowhere to go.
+//
+// The two ACTION fields are NOT both cleared, and that is the subtle part: the
+// Debug Specification places them differently -- 6 bits at [5:0] for icount,
+// 4 bits at [15:12] for mcontrol6 -- and both sit inside the DATA region, which
+// for mcontrol6 holds select/timing/size/execute/store/load.  Clearing icount's
+// field on an mcontrol6 write would therefore zero six bits of mcontrol6's own
+// configuration, silently disarming the match it was being programmed with.  So
+// clear the field belonging to the type that survives legalisation.
+uint64_t
+Behavior_tdata1_legalise(void * /*self*/, uint64_t old, uint64_t written)
+{
+    namespace trig = misc_reg::trigger;
+
+    uint64_t value = written;
+
+    const uint64_t type = trig::typeOf(value);
+    if (type != trig::TypeIcount && type != trig::TypeMcontrol6) {
+        value = (value & ~LVX_FIELD_TDATA1_TYPE_MASK)
+              | (old & LVX_FIELD_TDATA1_TYPE_MASK);
+    }
+
+    switch (trig::typeOf(value)) {
+      case trig::TypeIcount:
+        value &= ~LVX_FIELD_TDATA1_ICOUNT_ACTION_MASK;
+        break;
+      case trig::TypeMcontrol6:
+        value &= ~LVX_FIELD_TDATA1_MCONTROL6_ACTION_MASK;
+        break;
+      default:
+        // Reachable only if `old' itself held an illegal type, which this
+        // function is the sole writer of -- so only out of reset, where tdata1
+        // is 0 and type 0 is neither.  Leave the actions alone and let the
+        // write stand: a type-0 trigger matches nothing.
+        break;
+    }
+
+    // dmode selects debug-mode-only access to the trigger, and nothing enters
+    // debug mode (ADR 0011), so it is kept clear rather than left to software:
+    // a set dmode would make the trigger unwritable from M-mode, which is the
+    // only mode there is.
+    value &= ~LVX_FIELD_TDATA1_DMODE_MASK;
+
+    return value;
 }
 
 // --- SE-mode system calls -----------------------------------------------------

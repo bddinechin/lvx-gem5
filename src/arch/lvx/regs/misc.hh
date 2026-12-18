@@ -45,6 +45,12 @@ enum : RegIndex
     // Machine status; SE mode sets FS in ISA::clear, see namespace fpstate.
     MSTATUS = LVX_SRS_MSTATUS,
 
+    // Sdtrig: tselect selects, tdata1/tdata2 are WINDOWS onto the selected
+    // trigger rather than storage of their own.  See namespace trigger.
+    TSELECT = LVX_SRS_TSELECT,
+    TDATA1  = LVX_SRS_TDATA1,
+    TDATA2  = LVX_SRS_TDATA2,
+
     LS = LVX_SFR_LS, // $s7 hardware-loop start PC   (LOOPDO)
     LE = LVX_SFR_LE, // $s8 hardware-loop end PC     (LOOPDO)
     LC = LVX_SFR_LC, // $s9 hardware-loop iteration count (LOOPDO)
@@ -118,6 +124,54 @@ inline constexpr uint64_t SE_MODE_MSTATUS_FS =
     FS_DIRTY << LVX_FIELD_MSTATUS_FS_SHIFT;
 
 } // namespace fpstate
+
+// Sdtrig triggers (ADR 0011): eight uniform comparators, selected by tselect and
+// typed by tdata1, of types 6 (mcontrol6) and 3 (icount).
+//
+// EIGHT UNIFORM, not the inherited 4 breakpoints + 4 watchpoints, because the
+// native split was fixed -- DBA<n> an execute address, DWA<n> a data address,
+// with no configuration turning one into the other -- while a uniform pool of
+// the same eight comparators lets a debugger take six breakpoints and two
+// watchpoints, which the old arrangement refused.
+//
+// The BANK is ISS state, not CSR state, and that is Sdtrig's own model: there is
+// exactly one tdata1 and one tdata2 architecturally, and they are windows onto
+// trigger[tselect].  Putting the bank in free SRS addresses instead would read
+// as architectural and break the day a register lands there.
+namespace trigger
+{
+
+inline constexpr unsigned NumTriggers = 8;
+
+// tdata1.type, the two ADR 0011 implements.  tinfo advertises exactly these.
+inline constexpr uint64_t TypeIcount    = 3;
+inline constexpr uint64_t TypeMcontrol6 = 6;
+
+inline constexpr unsigned TypeShift = LVX_FIELD_TDATA1_TYPE_SHIFT;
+inline constexpr unsigned TypeWidth = LVX_FIELD_TDATA1_TYPE_WIDTH;
+
+inline uint64_t
+typeOf(uint64_t tdata1)
+{
+    return (tdata1 >> TypeShift) & ((uint64_t{1} << TypeWidth) - 1);
+}
+
+// mcontrol6's `execute' bit, which says the trigger watches instruction fetch
+// rather than a data access.
+//
+// NOT FROM THE DESCRIPTION, and it should be: tdata1 is modelled with TYPE,
+// DMODE, the two ACTION views and one opaque DATA, so none of mcontrol6's match
+// bits -- execute, store, load, the mode selects, select, timing, size -- is
+// named anywhere.  ADR 0011 specifies eight triggers of types 6 and 3 while the
+// description cannot say what any of them watches, which is the same
+// declared-but-not-expressible shape as Privilege and the mhpmevent list.
+//
+// Bit 2 is the Debug Specification's placement.  This constant belongs in
+// BitField.yml as MCONTROL6_EXECUTE and is left here only because ADR 0011 is
+// another session's to change; it is a magic number until it moves.
+inline constexpr uint64_t Mcontrol6Execute = uint64_t{1} << 2;
+
+} // namespace trigger
 
 } // namespace misc_reg
 

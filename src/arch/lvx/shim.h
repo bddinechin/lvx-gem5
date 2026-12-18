@@ -138,8 +138,6 @@ bool Behavior_tailcomp(void *, uint8_t /*lanecount*/, uint64_t, uint8_t /*lane*/
 int256_t Behavior_readFromStorage_PC (void *, unsigned, unsigned, unsigned, unsigned);
 int256_t Behavior_readFromStorage_NPC(void *, unsigned, unsigned, unsigned, unsigned);
 int256_t Behavior_readFromStorage_CS (void *, unsigned, unsigned, unsigned, unsigned);
-/* Writing the PC is a redirect; CSRRW on the $pc alias is the only writer. */
-void    Behavior_writeToStorage_PC  (void *, unsigned, unsigned, unsigned, unsigned, int256_t);
 /* PRV: the 2-bit current-privilege Control storage that replaced the PS.PL ring
  * field.  SE mode reads U and drops the write -- see shim.cc. */
 int256_t Behavior_readFromStorage_PRV(void *, unsigned, unsigned, unsigned, unsigned);

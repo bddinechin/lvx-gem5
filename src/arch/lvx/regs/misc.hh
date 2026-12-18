@@ -42,6 +42,9 @@ enum : RegIndex
     // Hardware-loop control (MLVXLOOP.HLE); see namespace hwloop below.
     MLVXLOOP = LVX_SRS_MLVXLOOP,
 
+    // Machine status; SE mode sets FS in ISA::clear, see namespace fpstate.
+    MSTATUS = LVX_SRS_MSTATUS,
+
     LS = LVX_SFR_LS, // $s7 hardware-loop start PC   (LOOPDO)
     LE = LVX_SFR_LE, // $s8 hardware-loop end PC     (LOOPDO)
     LC = LVX_SFR_LC, // $s9 hardware-loop iteration count (LOOPDO)
@@ -96,6 +99,25 @@ enabled(uint64_t mlvxloop)
 }
 
 } // namespace hwloop
+
+// mstatus.FS, the floating-point state, which gates r32-r63 and not merely the
+// RV64G FP instructions -- those registers are native general registers (ADR
+// 0007), so an OS told FS == Off and skipping the save of f0-f31 would skip
+// half the general register file.  It resets Off and firmware enables it;
+// SE mode's firmware is ISA::clear.
+//
+// Dirty rather than Clean because SE mode never tracks: the tracking rule --
+// Dirty on any write to r32-r63 or to CS's fcsr fields, illegal instruction
+// while Off -- is specified and not implemented (Gate B).  Dirty is the value
+// that is correct under no tracking at all.
+namespace fpstate
+{
+
+inline constexpr uint64_t FS_DIRTY = 3;
+inline constexpr uint64_t SE_MODE_MSTATUS_FS =
+    FS_DIRTY << LVX_FIELD_MSTATUS_FS_SHIFT;
+
+} // namespace fpstate
 
 } // namespace misc_reg
 

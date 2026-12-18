@@ -490,22 +490,6 @@ Behavior_readFromStorage_PC(void *self, unsigned /*stage*/, unsigned offset,
     return int256_fromUInt64(ctx->instPC);
 }
 
-// Writing the PC is a redirect, so it lands on the next PC rather than on the
-// one being executed: the only writer is CSRRW on the CSR that aliases $pc
-// (SFR 0), which is an indirect jump.  Same effect as writeToStorage_NPC --
-// kept separate because the description addresses two different Storages and
-// collapsing them here would hide a real distinction if PC ever becomes
-// writable mid-bundle.
-void
-Behavior_writeToStorage_PC(void *self, unsigned /*stage*/, unsigned offset,
-                           unsigned extent, unsigned /*size*/, int256_t value)
-{
-    assert(extent <= 1 && offset == 0);
-    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
-    ctx->nextPC = int256_toUInt64(value) & ~UINT64_C(0x3);
-    ctx->npcWritten = true;
-}
-
 int256_t
 Behavior_readFromStorage_NPC(void *self, unsigned /*stage*/, unsigned offset,
                              unsigned extent, unsigned /*size*/)

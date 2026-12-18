@@ -56,6 +56,18 @@ ISA::clear()
     // it: enable them here, once, and every read of the bit afterwards goes to
     // ordinary storage.  This is the one place SE mode stands in for M-mode.
     miscRegFile[misc_reg::MLVXLOOP] = misc_reg::hwloop::SE_MODE_MLVXLOOP;
+
+    // mstatus.FS the same way, and for the same reason.  FS resets to Off
+    // (2026-12-18: firmware enables it), and while it is Off an RV64G FP
+    // instruction *and* any LVX instruction naming r32-r63 raise illegal
+    // instruction -- half the general register file, because the RISC-V FP
+    // registers ARE native general registers (ADR 0007).  SE mode has no
+    // firmware, so the ISS is it.
+    //
+    // The Off trap is not implemented yet, so nothing faults today; setting FS
+    // here is what keeps that true when it lands, rather than a change that has
+    // to be remembered then.
+    miscRegFile[misc_reg::MSTATUS] |= misc_reg::fpstate::SE_MODE_MSTATUS_FS;
 }
 
 bool

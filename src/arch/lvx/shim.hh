@@ -133,7 +133,46 @@ struct BundleWriteLog
     Entry entries[MaxEntries];
     unsigned count = 0;
 
-    void reset() { count = 0; }
+    // The bundle's UNDO list, which is what makes a bundle atomic.
+    //
+    // ADR 0010: no architectural write of a bundle takes effect until every
+    // fault condition in it has been determined, and a THROW discards the
+    // bundle's pending writes.  Writes here apply immediately -- the bundle's
+    // parallel READ semantics come from the operand snapshot, not from deferred
+    // writes -- so atomicity is achieved by undoing rather than by deferring.
+    // That keeps the behaviour code exactly as it was, which is the same
+    // argument the snapshot was chosen on.
+    //
+    // Without it, a trap raised part way through a bundle leaves earlier
+    // syllables' writes standing, and a handler returning to mepc re-executes
+    // the bundle: `add $r1 = $r1, 1' in syllable 0 then adds twice.
+    //
+    // GPRs are not listed here -- `entries' above already records each one's
+    // pre-bundle value for the one-effective-write rule, so the undo reads that.
+    // This covers the rest: the system registers and the three vector files.
+    // writeToStorage_CS and _PRV need no entry because both are no-ops in SE
+    // mode, and NPC needs none because it lives on the per-syllable context and
+    // is discarded with it.
+    //
+    // MEMORY NEEDS NO UNDO, and that is architectural rather than a gap: MEMW
+    // ("memory write or memory read-modify-write", availability 1) admits at
+    // most one memory writer per bundle, so a bundle holding a faulting atomic
+    // holds no store -- and the atomic's alignment check is emitted ahead of its
+    // MEM_atomic_* call, so it faults before writing.
+    enum UndoKind : unsigned char { UndoSfr, UndoVec, UndoVecQ, UndoVecD };
+    struct Undo
+    {
+        UndoKind kind;
+        unsigned index;     // SFR address, or the register number in its file
+        uint64_t old64;     // UndoSfr
+        int256_t old256;    // the vector kinds
+    };
+    static constexpr unsigned MaxUndo = 32;
+    Undo undo[MaxUndo];
+    unsigned undoCount = 0;
+    bool undoOverflow = false;   // more writes than MaxUndo: cannot be exact
+
+    void reset() { count = 0; undoCount = 0; undoOverflow = false; }
 };
 
 // How the memory helpers behave on this pass over a syllable's execute phase.
@@ -185,6 +224,12 @@ struct BehaviorContext
     // unmapped address left its destination untouched and the program ran on.
     Fault memFault = NoFault;
 
+    // A trap raised from INSIDE a behaviour body -- throw_MISALIGN,
+    // throw_OPCODE -- which cannot be returned, the helper having no return
+    // value to carry it.  Same reason memFault travels this way.  executeMicro
+    // rolls the bundle back and returns it.
+    Fault trapFault = NoFault;
+
     // Set when a `.s'/`.us' load's fault was dismissed. Distinct from the
     // memory-access predicate being false, which is GUARD suppressing the
     // whole syllable and writing nothing: a dismissed load is NOT suppressed,
@@ -201,6 +246,13 @@ struct BehaviorContext
     // skips a whole syllable; a masked instruction asks for its OWN enables,
     // so the helper it calls has to know who is asking.
     unsigned maskUnit = ~0u;
+
+    // This syllable's POSITION in the bundle, which is what $mlvxtsp.SYL
+    // reports on a trap: mepc names the bundle's first syllable, and mtval is
+    // spent on an address, so without the position a handler could not tell
+    // which of a bundle's two LSU slots faulted (ADR 0010).  Distinct from
+    // maskUnit, which is the execution UNIT and is ~0u for a BCU slot.
+    unsigned syllable = 0;
 
     // PC of this instruction (bundle base + this syllable's offset). Read by
     // readFromStorage_PC and used as the fall-through base for nextPC.
@@ -273,6 +325,9 @@ struct BundleExec
 // Layer C operand decoder, #9). Missing bodies (e.g. pseudo-opcodes) are no-ops.
 void runPhase(BehaviorContext &ctx, unsigned opcode, BehaviorPhase phase,
               const OperandDecoded *decoded);
+
+// Undo every architectural write this bundle has made (BundleWriteLog above).
+void rollbackBundle(BehaviorContext *ctx);
 
 // Convenience: run fetch+execute+commit for a single standalone instruction and
 // return the resulting next PC. (Bundles are orchestrated phase-by-phase by #9

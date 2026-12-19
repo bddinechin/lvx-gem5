@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "arch/lvx/generated/lvx_stages.h"
+#include "arch/lvx/faults.hh"
 #include "arch/lvx/isa.hh"
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/reg_operands.hh"
@@ -303,6 +304,93 @@ writeXrsCell(ThreadContext *tc, unsigned cell, uint64_t val)
     tc->setReg(vecRegClass[cell / vec_reg::LanesPerReg], &c);
 }
 
+// Record a register's pre-bundle value so a THROW can undo it (shim.hh's
+// BundleWriteLog).  FIRST write wins: a syllable overwriting what another
+// already wrote in the same bundle must not displace the pre-bundle value.
+//
+// Outside a bundle writeLog is null and there is nothing to undo -- that is the
+// "plain writes" case, which is also how the event bodies run.
+static void
+logUndoSfr(BehaviorContext *ctx, unsigned idx)
+{
+    BundleWriteLog *log = ctx->writeLog;
+    if (!log)
+        return;
+    for (unsigned i = 0; i < log->undoCount; i++)
+        if (log->undo[i].kind == BundleWriteLog::UndoSfr
+            && log->undo[i].index == idx)
+            return;
+    if (log->undoCount >= BundleWriteLog::MaxUndo) {
+        log->undoOverflow = true;
+        return;
+    }
+    BundleWriteLog::Undo &u = log->undo[log->undoCount++];
+    u.kind = BundleWriteLog::UndoSfr;
+    u.index = idx;
+    u.old64 = readSfr(ctx->tc, idx);
+}
+
+// The vector files at XVR granularity, which covers all three: XBR is two cells
+// of one XVR and XCR is one, and both reach it through writeXrsCell, so a cell
+// write logs the register containing it.
+static void
+logUndoVec(BehaviorContext *ctx, unsigned xvr)
+{
+    BundleWriteLog *log = ctx->writeLog;
+    if (!log)
+        return;
+    for (unsigned i = 0; i < log->undoCount; i++)
+        if (log->undo[i].kind == BundleWriteLog::UndoVec
+            && log->undo[i].index == xvr)
+            return;
+    if (log->undoCount >= BundleWriteLog::MaxUndo) {
+        log->undoOverflow = true;
+        return;
+    }
+    BundleWriteLog::Undo &u = log->undo[log->undoCount++];
+    u.kind = BundleWriteLog::UndoVec;
+    u.index = xvr;
+    u.old256 = readXvr(ctx->tc, int(xvr));
+}
+
+// Undo every architectural write this bundle has made: ADR 0010's "a THROW
+// discards the bundle's pending writes", achieved by undoing rather than by
+// deferring, because writes here apply immediately.
+//
+// GPRs come from `entries', which already records each one's pre-bundle value
+// for the one-effective-write rule; the rest from `undo'.  Reverse order is not
+// required -- each entry holds the PRE-BUNDLE value and each register appears at
+// most once -- but it costs nothing and reads as the undo it is.
+void
+rollbackBundle(BehaviorContext *ctx)
+{
+    BundleWriteLog *log = ctx->writeLog;
+    if (!log)
+        return;
+    if (log->undoOverflow) {
+        panic("LVX bundle at %#x: more than %u non-GPR writes, so the undo "
+              "list cannot restore it exactly; raise BundleWriteLog::MaxUndo",
+              ctx->instPC, BundleWriteLog::MaxUndo);
+    }
+    for (unsigned i = log->undoCount; i-- > 0; ) {
+        const BundleWriteLog::Undo &u = log->undo[i];
+        switch (u.kind) {
+          case BundleWriteLog::UndoSfr:
+            writeSfr(ctx->tc, u.index, u.old64);
+            break;
+          case BundleWriteLog::UndoVec:
+            writeXvr(ctx->tc, int(u.index), u.old256);
+            break;
+          default:
+            panic("LVX: unknown undo kind %u", (unsigned)u.kind);
+        }
+    }
+    for (unsigned i = log->count; i-- > 0; )
+        writeGpr(ctx->tc, log->entries[i].reg, log->entries[i].old);
+    log->reset();
+}
+
+
 // --- phase driver -------------------------------------------------------------
 
 void
@@ -507,6 +595,7 @@ Behavior_operandToRegFile_SFR(void *self, unsigned /*stage*/, int /*rank*/,
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     if (!(ctx->operands[opnd_idx].flags & AccessWrite))
         return;
+    logUndoSfr(ctx, register_id);
     writeSfr(ctx->tc, register_id, ctx->operands[opnd_idx].value.dwords[0]);
 }
 
@@ -617,6 +706,7 @@ Behavior_writeToStorage_SFR(void *self, unsigned /*stage*/, unsigned offset,
     unsigned bits = size * extent;
     if (bits < 64)
         v &= (UINT64_C(1) << bits) - 1;
+    logUndoSfr(ctx, offset);
     writeSfr(ctx->tc, offset, v);
 }
 
@@ -671,6 +761,7 @@ Behavior_writeToStorage_SRS(void *self, unsigned /*stage*/, unsigned offset,
     unsigned bits = size * extent;
     if (bits < 64)
         v &= (UINT64_C(1) << bits) - 1;
+    logUndoSfr(ctx, offset);
     writeSfr(ctx->tc, offset, v);
 }
 
@@ -717,6 +808,7 @@ Behavior_operandToRegFile_XVR(void *self, unsigned /*stage*/, int /*rank*/,
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     if (!(ctx->operands[opnd_idx].flags & AccessWrite))
         return;
+    logUndoVec(ctx, unsigned(register_id));
     writeXvr(ctx->tc, register_id, ctx->operands[opnd_idx].value);
 }
 
@@ -728,6 +820,7 @@ Behavior_operandToRegFile_XBR(void *self, unsigned /*stage*/, int /*rank*/,
     if (!(ctx->operands[opnd_idx].flags & AccessWrite))
         return;
     unsigned cell = 2u * register_id;
+    logUndoVec(ctx, cell / 4u);
     writeXrsCell(ctx->tc, cell,     ctx->operands[opnd_idx].value.dwords[0]);
     writeXrsCell(ctx->tc, cell + 1, ctx->operands[opnd_idx].value.dwords[1]);
 }
@@ -739,6 +832,7 @@ Behavior_operandToRegFile_XCR(void *self, unsigned /*stage*/, int /*rank*/,
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     if (!(ctx->operands[opnd_idx].flags & AccessWrite))
         return;
+    logUndoVec(ctx, unsigned(register_id) / 4u);
     writeXrsCell(ctx->tc, register_id, ctx->operands[opnd_idx].value.dwords[0]);
 }
 
@@ -1295,6 +1389,32 @@ Behavior_throw_MISALIGN(void *self, uint64_t addr, uint8_t size)
 {
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     const uint64_t cause = lvxMisalignCause(ctx);
+
+    // Deliver it, now that a bundle can be undone: the write log restores every
+    // architectural write this bundle made, so a handler returning to mepc
+    // re-executes it exactly once.  Before the undo list this had to panic --
+    // ADR 0010's atomicity was unmet, and `add $r1 = $r1, 1' in an earlier
+    // syllable would have added twice.
+    //
+    // mtval is the faulting ADDRESS and the syllable is this one's position,
+    // which is what $mlvxtsp reports: mepc names the bundle, so without it a
+    // handler could not tell which of two LSU slots faulted.
+    // ONLY IF THERE IS SOMEWHERE TO DIVERT TO.  mtvec reads its reset value 0
+    // unless the program installed a handler, and SE mode has no firmware to
+    // install one -- so delivering unconditionally would send every misaligned
+    // atomic to address 0, silently, where the panic below says exactly what
+    // was wrong and where.  That is strictly worse than the old behaviour, and
+    // tests/lvx/diff/check_misalign.sh caught it: it asserts the diagnostic,
+    // and the diagnostic is the whole value of the trap for a program with no
+    // handler, which today is every program but this port's own trap tests.
+    //
+    // Also only inside a bundle: outside one there is no write log, so nothing
+    // to undo and no executeMicro to return the fault to.
+    if (ctx->writeLog && readSfr(ctx->tc, misc_reg::MTVEC) != 0) {
+        ctx->trapFault = std::make_shared<LvxTrapFault>(
+            ctx->instPC, cause, addr, ctx->syllable);
+        return;
+    }
     // Still a panic rather than a delivered trap, and deliberately: a
     // misaligned atomic faults from INSIDE a behaviour body, part way through a
     // bundle whose earlier syllables have already written -- writes apply

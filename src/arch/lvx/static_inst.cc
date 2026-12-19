@@ -652,6 +652,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
             // assembler encodes; a BCU slot gets ~0u, no prefix naming one.
             be.ctx[k].maskUnit = subInsts[k].exu >= EXU_ALU0
                                ? subInsts[k].exu - EXU_ALU0 : ~0u;
+            be.ctx[k].syllable = k;
             be.ctx[k].writeLog = &be.writeLog;
         }
         be.base = base;
@@ -715,6 +716,22 @@ LvxStaticInst::executeMicro(ExecContext *xc, trace::InstRecord *traceData,
                  subInsts[i].decoded);
         runPhase(be.ctx[i], subInsts[i].opcode, BehaviorCommit,
                  subInsts[i].decoded);
+    }
+
+    // A trap raised from inside the body (throw_MISALIGN).  ADR 0010: no
+    // architectural write of a bundle takes effect until every fault condition
+    // in it has been determined, and a THROW discards the bundle's pending
+    // writes -- so undo them, and do NOT finish the bundle.  The handler
+    // returns to mepc and re-executes it, which is only correct because the
+    // undo ran.
+    //
+    // Returned rather than acted on here: the CPU invokes it, which is what
+    // makes this work on both models.
+    if (be.ctx[i].trapFault != NoFault) {
+        Fault f = be.ctx[i].trapFault;
+        be.ctx[i].trapFault = NoFault;
+        rollbackBundle(&be.ctx[i]);
+        return f;
     }
 
     if (mi + 1 == numSubInsts)

@@ -45,6 +45,10 @@ enum : RegIndex
     // Machine status; SE mode sets FS in ISA::clear, see namespace fpstate.
     MSTATUS = LVX_SRS_MSTATUS,
 
+    // Trap vector; a trap is deliverable only when a handler has been installed
+    // in it, SE mode having no firmware to do so (see Behavior_throw_MISALIGN).
+    MTVEC = LVX_SRS_MTVEC,
+
     // Sdtrig: tselect selects, tdata1/tdata2 are WINDOWS onto the selected
     // trigger rather than storage of their own.  See namespace trigger.
     TSELECT = LVX_SRS_TSELECT,

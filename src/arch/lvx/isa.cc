@@ -96,35 +96,11 @@ ISA::matchingExecuteTrigger(Addr addr) const
 bool
 ISA::fetchRedirect(PCStateBase &next_pc) const
 {
-    // Triggers come FIRST, and before any syllable of this bundle has run.
-    //
-    // That ordering is the whole reason an execute trigger is the cheapest trap
-    // to implement: writes apply immediately in this port (commitRegFiles is a
-    // no-op by design), so a trap raised from the execute path would leave
-    // earlier syllables' writes standing -- which ADR 0010's bundle atomicity
-    // forbids, because a handler returning to mepc re-executes the bundle and
-    // `add $r1 = $r1, 1' adds twice.  Here nothing has been written yet, so the
-    // write buffer is not a prerequisite.
-    //
-    // Before the hardware loop, too: a trigger on the loop-back target must fire
-    // rather than be overwritten by the redirect to LS.
-    const unsigned fired = matchingExecuteTrigger(next_pc.instAddr());
-    if (fired != ~0u) {
-        // A trap outside any instruction, so a local context with no write log,
-        // which is the defined "plain writes" case.  instPC is what the event
-        // records as mepc: the bundle that did NOT execute, which is this one.
-        BehaviorContext ctx;
-        ctx.tc = tc;
-        ctx.instPC = next_pc.instAddr();
-        ctx.nextPC = next_pc.instAddr();
-        lvx_event_trap(&ctx, /*processor*/ nullptr,
-                       /*cause*/ 3,                      // breakpoint
-                       /*tval*/ next_pc.instAddr(),
-                       /*syllable*/ 0);
-        next_pc.as<PCState>().set(ctx.nextPC);
-        return true;
-    }
-
+    // No trigger check here.  It was here, and it could not deliver: the atomic
+    // CPU never calls fetchRedirect, and Minor's caller is the hardware-loop
+    // redirect specialised with loop-buffer capture and replay.  The check is
+    // in executeMicro now and raises an LvxTrapFault (faults.hh), which both
+    // CPU models invoke.  matchingExecuteTrigger below is still the query.
     if (!misc_reg::hwloop::enabled(readMiscRegNoEffect(misc_reg::MLVXLOOP)))
         return false;
     if (next_pc.instAddr() != readMiscRegNoEffect(misc_reg::LE))

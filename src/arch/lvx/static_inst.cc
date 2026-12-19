@@ -13,6 +13,7 @@
 
 #include "arch/lvx/behavior_iface.hh"
 #include "arch/lvx/generated/lvx_enums.h"
+#include "arch/lvx/faults.hh"
 #include "arch/lvx/isa.hh"
 #include "arch/lvx/generated/lvx_stages.h"
 #include "arch/lvx/operands.hh"
@@ -684,8 +685,28 @@ Fault
 LvxStaticInst::executeMicro(ExecContext *xc, trace::InstRecord *traceData,
                             unsigned mi) const
 {
-    BundleExec &be =
-        static_cast<ISA *>(xc->tcBase()->getIsaPtr())->bundleExec();
+    ISA *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+
+    // An armed execute trigger on this bundle's address, tested at the HEAD
+    // micro-op and before prepareMicro, so before any syllable of the bundle
+    // has read or written anything.
+    //
+    // That placement is the whole reason an execute trigger is the cheapest
+    // trap to implement.  Writes apply immediately in this port
+    // (commitRegFiles is a no-op by design), so a trap raised part way through
+    // a bundle would leave earlier syllables' writes standing -- which ADR
+    // 0010's bundle atomicity forbids, because a handler returning to mepc
+    // re-executes the bundle and `add $r1 = $r1, 1' adds twice.  Here nothing
+    // has run, so the write buffer is not a prerequisite for this trap.
+    if (mi == 0) {
+        const Addr pc = xc->pcState().instAddr();
+        if (isa->matchingExecuteTrigger(pc) != ~0u) {
+            return std::make_shared<LvxTrapFault>(
+                pc, /*cause*/ 3 /*breakpoint*/, /*tval*/ pc);
+        }
+    }
+
+    BundleExec &be = isa->bundleExec();
     const bool suppressed = prepareMicro(xc, mi);
     const unsigned i = microOrder[mi];
 

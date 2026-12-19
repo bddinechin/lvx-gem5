@@ -47,9 +47,17 @@ _start:
 	csrrw $r1 = 0x7a1		# tdata1 -- arms it
 	;;
 
-	# Anything between the arming and the target must still run: the trigger
-	# matches one address, not everything after it.
+	# Bundles between the arming and the target must still run: the trigger
+	# matches ONE address, not everything after it.  Three of them rather than
+	# one because a check that fires on the first bundle after arming would
+	# pass with only one.
 	maked $r2 = 0
+	;;
+	maked $r2 = 1
+	;;
+	maked $r2 = 2
+	;;
+	maked $r2 = 3
 	;;
 
 .target:

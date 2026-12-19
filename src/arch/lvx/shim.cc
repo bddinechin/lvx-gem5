@@ -1349,12 +1349,10 @@ Behavior_tdata1_legalise(void * /*self*/, uint64_t old, uint64_t written)
         break;
     }
 
-    // dmode selects debug-mode-only access to the trigger, and nothing enters
-    // debug mode (ADR 0011), so it is kept clear rather than left to software:
-    // a set dmode would make the trigger unwritable from M-mode, which is the
-    // only mode there is.
-    value &= ~LVX_FIELD_TDATA1_DMODE_MASK;
-
+    // No dmode clear here any more: TDATA1_DMODE is hardwired 0 in the
+    // description (lvx-mds f38e27d), which is the faithful reading rather than a
+    // restriction -- the Debug Specification makes dmode writable only FROM
+    // debug mode, and nothing enters debug mode, so there is no path to 1.
     return value;
 }
 

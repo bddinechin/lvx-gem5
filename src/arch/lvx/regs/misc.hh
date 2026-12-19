@@ -156,20 +156,10 @@ typeOf(uint64_t tdata1)
     return (tdata1 >> TypeShift) & ((uint64_t{1} << TypeWidth) - 1);
 }
 
-// mcontrol6's `execute' bit, which says the trigger watches instruction fetch
-// rather than a data access.
-//
-// NOT FROM THE DESCRIPTION, and it should be: tdata1 is modelled with TYPE,
-// DMODE, the two ACTION views and one opaque DATA, so none of mcontrol6's match
-// bits -- execute, store, load, the mode selects, select, timing, size -- is
-// named anywhere.  ADR 0011 specifies eight triggers of types 6 and 3 while the
-// description cannot say what any of them watches, which is the same
-// declared-but-not-expressible shape as Privilege and the mhpmevent list.
-//
-// Bit 2 is the Debug Specification's placement.  This constant belongs in
-// BitField.yml as MCONTROL6_EXECUTE and is left here only because ADR 0011 is
-// another session's to change; it is a magic number until it moves.
-inline constexpr uint64_t Mcontrol6Execute = uint64_t{1} << 2;
+// mcontrol6's `execute' bit: the trigger watches instruction fetch rather than
+// a data access, which is what makes an address match testable at fetch.
+inline constexpr uint64_t Mcontrol6Execute =
+    uint64_t{1} << LVX_FIELD_TDATA1_MCONTROL6_EXECUTE_SHIFT;
 
 } // namespace trigger
 

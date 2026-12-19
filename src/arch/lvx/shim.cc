@@ -31,6 +31,7 @@
 #include "arch/lvx/generated/lvx_stages.h"
 #include "arch/lvx/isa.hh"
 #include "arch/lvx/regs/int.hh"
+#include "arch/lvx/reg_operands.hh"
 #include "arch/lvx/regs/misc.hh"
 #include "arch/lvx/regs/vec.hh"
 #include "arch/lvx/se_workload.hh"
@@ -308,6 +309,7 @@ void
 runPhase(BehaviorContext &ctx, unsigned opcode, BehaviorPhase phase,
          const OperandDecoded *decoded)
 {
+    ctx.opcode = opcode;
     Behavior fn = lvxOpcodeBehavior(opcode, phase);
     if (fn)
         fn(&ctx, const_cast<OperandDecoded *>(decoded), nullptr);
@@ -1263,15 +1265,50 @@ Behavior_MEM_store(void *self, uint64_t addr, int256_t byteMask,
 // alignment is the point of wiring it at all: left as a generated panic stub
 // it called lvx_behavior_unimpl(), which says only that some helper is
 // missing.
+//
+// THE CAUSE IS DERIVED, not passed.  ADR 0002 requires DMIS to become 4 or 6 --
+// RISC-V's load-address-misaligned and store/AMO-address-misaligned -- and the
+// throw site carries only the address and the size, so the direction has to come
+// from somewhere.  It comes from the opcode: lvx_reg_deps[].memWrites, which
+// BE/GEM5 reads from the MEM_* helper the body calls, MEM_atomic_load against
+// MEM_atomic_{cas,swap,add,...}.
+//
+// Not a third argument at the throw site, which was the alternative: there are
+// 70 of them (64 at E1, 6 at RR) and the direction is already a property of the
+// opcode, so stating it per site is the properties-versus-Behavior duplication
+// this project already needs a checker for.  Deriving it means one fact, in the
+// place that owns it.
+//
+// RISC-V puts LR at cause 4 and SC/AMO at 6, so LVX's atomic LOADS are 4 and the
+// read-modify-writes are 6, which is what memWrites distinguishes.
+uint64_t
+lvxMisalignCause(const BehaviorContext *ctx)
+{
+    if (ctx->opcode < lvx_Opcode_Behavior_num
+        && lvx_reg_deps[ctx->opcode].memWrites)
+        return 6;   // store/AMO address misaligned
+    return 4;       // load address misaligned
+}
+
 void
 Behavior_throw_MISALIGN(void *self, uint64_t addr, uint8_t size)
 {
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
+    const uint64_t cause = lvxMisalignCause(ctx);
+    // Still a panic rather than a delivered trap, and deliberately: a
+    // misaligned atomic faults from INSIDE a behaviour body, part way through a
+    // bundle whose earlier syllables have already written -- writes apply
+    // immediately here -- so delivering it needs ADR 0010's write buffer, which
+    // the execute trigger did not (it fires before any syllable runs).  Naming
+    // the architectural cause is what this can do correctly today; the delivery
+    // is a Fault on ctx->memFault once the buffer exists.
     panic("LVX: misaligned atomic access to 0x%llx at PC 0x%llx: the address "
-          "must be a multiple of %u; SE mode has no handler to divert the "
-          "DMIS trap to",
+          "must be a multiple of %u; cause %llu (%s), and SE mode has no "
+          "handler to divert the DMIS trap to",
           (unsigned long long)addr, (unsigned long long)ctx->instPC,
-          (unsigned)size);
+          (unsigned)size, (unsigned long long)cause,
+          cause == 6 ? "store/AMO address misaligned"
+                     : "load address misaligned");
 }
 
 // mtvec's WARL: MODE is legal in {0, 1} -- direct and vectored -- and a vectored

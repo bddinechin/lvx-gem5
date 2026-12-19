@@ -204,6 +204,12 @@ struct BehaviorContext
 
     // PC of this instruction (bundle base + this syllable's offset). Read by
     // readFromStorage_PC and used as the fall-through base for nextPC.
+    // The opcode whose body is running, set by runPhase.  A helper is handed
+    // only `this', so a helper that has to know something about its own opcode
+    // -- throw_MISALIGN needs the memory direction for cause 4 against 6 --
+    // can reach it no other way.
+    unsigned opcode = ~0u;
+
     Addr instPC = 0;
 
     // Staged architectural next PC. Defaults to fall-through (set by the

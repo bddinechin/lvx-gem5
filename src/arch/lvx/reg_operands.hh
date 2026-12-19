@@ -133,6 +133,14 @@ struct LvxRegDeps
     // being one indivisible access. 75 of 75 on lvx_1, 91 of 215 on lvx_2;
     // the rest keep the functional path, correct but invisible to the cache.
     unsigned char        lsq;
+    // Whether the access WRITES memory.  `mem' cannot answer it:
+    // LVX_MEM_ATOMIC covers both the atomic loads (ALB/ALH/ALW/ALD, which call
+    // MEM_atomic_load) and the read-modify-writes (ACSWAP/ALADD/ALCLR/..., which
+    // call MEM_atomic_cas/add/swap/...), and RISC-V splits its
+    // misaligned-address cause exactly there -- 4 for a load, 6 for a store or
+    // an AMO.  So this is the bit Behavior_throw_MISALIGN needs to raise the
+    // cause ADR 0002 requires, and nothing else in this struct supplies it.
+    unsigned char        memWrites;
 };
 
 // Defined in generated/behavior.c (compiled as C). Indexed by the Opcode enum.

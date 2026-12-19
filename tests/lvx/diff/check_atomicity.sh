@@ -18,8 +18,15 @@
 # one memory writer per bundle, so a bundle holding a faulting atomic holds no
 # store, and the atomic's alignment check is emitted ahead of its access.
 #
+# It asserts the FULL round trip, which is the whole of the ADR's claim: the
+# handler sees the increment undone, repairs the alignment, returns with rfe,
+# and the re-executed bundle increments exactly once.  Asserting only the
+# rollback would be half of it -- and that weaker form PASSED while mepc was
+# recording the syllable PC instead of the bundle's, so rfe resumed mid-bundle
+# and the bundle never re-executed at all.
+#
 # MUTATION-VERIFIED: with the GPR rollback removed from rollbackBundle this
-# reports exit 2 rather than passing, so it fails for the reason it exists.
+# reports exit 4 rather than passing, so it fails for the reason it exists.
 #
 # Env: LVX_TOOLCHAIN_BIN  GEM5
 #
@@ -40,8 +47,9 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 "$BIN/lvx-mbr-ld" -e _start -Ttext=0x10000 -nostdlib "$work/a.o" -o "$work/a.elf" || exit 2
 
 names=(. "the trap never fired: the misaligned atomic did not throw" \
-         "the bundle was NOT atomic: an earlier syllable's write survived" \
-         "\$r1 held neither 0 nor 1 after the trap")
+         "the write survived the trap: the bundle was NOT atomic" \
+         "the bundle did not re-execute after rfe" \
+         "the handler saw a non-zero \$r1: no rollback happened")
 
 rc=0
 for cpu in atomic minor; do

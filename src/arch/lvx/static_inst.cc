@@ -652,6 +652,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
             // assembler encodes; a BCU slot gets ~0u, no prefix naming one.
             be.ctx[k].maskUnit = subInsts[k].exu >= EXU_ALU0
                                ? subInsts[k].exu - EXU_ALU0 : ~0u;
+            be.ctx[k].bundlePC = base;
             be.ctx[k].syllable = k;
             be.ctx[k].writeLog = &be.writeLog;
         }

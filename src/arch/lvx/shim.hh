@@ -247,6 +247,14 @@ struct BehaviorContext
     // so the helper it calls has to know who is asking.
     unsigned maskUnit = ~0u;
 
+    // The BUNDLE's PC -- its first syllable -- which is what a trap records as
+    // mepc (ADR 0010).  Distinct from instPC, which is this SYLLABLE's PC,
+    // bundle base plus its offset: returning to a syllable PC resumes mid-bundle
+    // and the bundle never re-executes.  The pair is deliberate -- mepc names
+    // the bundle and $mlvxtsp.SYL says which syllable within it, because mtval
+    // is spent on an address.
+    Addr bundlePC = 0;
+
     // This syllable's POSITION in the bundle, which is what $mlvxtsp.SYL
     // reports on a trap: mepc names the bundle's first syllable, and mtval is
     // spent on an address, so without the position a handler could not tell

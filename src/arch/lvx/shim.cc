@@ -1412,7 +1412,7 @@ Behavior_throw_MISALIGN(void *self, uint64_t addr, uint8_t size)
     // to undo and no executeMicro to return the fault to.
     if (ctx->writeLog && readSfr(ctx->tc, misc_reg::MTVEC) != 0) {
         ctx->trapFault = std::make_shared<LvxTrapFault>(
-            ctx->instPC, cause, addr, ctx->syllable);
+            ctx->bundlePC, cause, addr, ctx->syllable);
         return;
     }
     // Still a panic rather than a delivered trap, and deliberately: a
@@ -2279,6 +2279,28 @@ Behavior_lanemask(void *self, uint8_t index, uint8_t count)
         return true;
     unsigned lane = ctx->predication->slice[bit] * count + index;
     return lane < 64 && ((ctx->predication->enables[bit] >> lane) & 1u) != 0;
+}
+
+// `rfe' -- RISC-V mret, spelled rfe in the LVX encoding (ADR 0004: there is no
+// RISC-V assembler for native code, so the native encoding keeps its own system
+// opcodes).
+//
+// The whole transition is Event: return, stated in the description beside trap
+// entry rather than here: trap entry writes seven things and this restores a
+// subset, and nothing would check the pairing if each were written separately.
+// This project has twice been bitten by one layout in two places -- jmpbuf.h
+// was two hand-encoded copies, and two disassemblers could disagree -- and a
+// register restored one short is silent.  So: mstatus.MIE from MPIE, MPIE set,
+// PRV from MPP, MPP cleared, MLVXLOOP.HLE from HLPE, and NPC from mepc.
+//
+// The NPC write lands on this syllable's context, which is how every BCU
+// transfer redirects, so finishBundle picks it up with no special case: rfe is
+// a BCU opcode and the redirect is an ordinary one.
+void
+Behavior_rfe(void *self)
+{
+    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
+    lvx_event_return(ctx, /*processor*/ nullptr);
 }
 
 // SRHPC is a privilege-level saved-PC register updated on return; it has no

@@ -39,6 +39,16 @@ system.clk_domain = SrcClockDomain(clock="1GHz",
                                    voltage_domain=VoltageDomain())
 # Atomic memory for the functional CPUs; timing memory for the pipeline model.
 system.mem_mode = "atomic" if cpu_kind == "atomic" else "timing"
+
+# Interrupt input pins, for the trap tests.
+#
+# SE mode has nothing to drive them -- no CLINT, and mtime is a platform
+# register rather than a core one (ADR 0011) -- so a test raises them through
+# the LvxInterrupts parameters rather than from guest code.  LVX_POST_PINS is a
+# mask in mip's own bit positions (MSI 3, MTI 7, MEI 11) and LVX_POST_TICK is
+# when; both default to off, so every other test is unaffected.
+_post_pins = int(os.environ.get("LVX_POST_PINS", "0"), 0)
+_post_tick = int(os.environ.get("LVX_POST_TICK", "0"), 0)
 system.mem_ranges = [AddrRange("512MB")]
 
 if cpu_kind == "minor":
@@ -181,6 +191,13 @@ process = Process()
 process.cmd = [elf] + sys.argv[2:]
 cpu.workload = process
 cpu.createThreads()
+
+# AFTER createThreads(): the interrupts objects do not exist before it, so
+# setting these earlier wrote nothing and config.ini showed post_tick=0.
+if _post_tick:
+    for t in cpu.isa:
+        t.post_pins = _post_pins
+        t.post_tick = _post_tick
 
 root = Root(full_system=False, system=system)
 m5.instantiate()

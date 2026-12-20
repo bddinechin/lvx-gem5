@@ -637,17 +637,21 @@ int256_t
 Behavior_readFromStorage_PRV(void *self, unsigned /*stage*/, unsigned offset,
                              unsigned extent, unsigned /*size*/)
 {
-    (void)self;
+    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     assert(extent <= 1 && offset == 0);
-    return int256_zero;     // U mode
+    return int256_fromUInt64(lvxIsa(ctx->tc)->privilege());
 }
 
 void
 Behavior_writeToStorage_PRV(void *self, unsigned /*stage*/, unsigned offset,
-                            unsigned extent, unsigned /*size*/, int256_t /*value*/)
+                            unsigned extent, unsigned /*size*/, int256_t value)
 {
-    (void)self;
+    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     assert(extent <= 1 && offset == 0);
+    // No undo entry: a privilege change is part of the trap transition itself,
+    // which runs OUTSIDE any bundle (the event bodies have no write log), so it
+    // is never a pending write of a bundle being discarded.
+    lvxIsa(ctx->tc)->setPrivilege(int256_toUInt64(value) & 3);
 }
 
 // Compute Status (CS) — per-EXU status/mode bits (e.g. CS.XMF, set by the
@@ -2279,6 +2283,58 @@ Behavior_lanemask(void *self, uint8_t index, uint8_t count)
         return true;
     unsigned lane = ctx->predication->slice[bit] * count + index;
     return lane < 64 && ((ctx->predication->enables[bit] >> lane) & 1u) != 0;
+}
+
+// mstatus's WARL: in MPP, M and U are the only legal values, so 1 (S) and 2
+// (reserved) keep the old.  ADR 0001 implements M/U only -- S is anticipated in
+// the shapes and not in the modes -- so a write of 1 must not stick, or an mret
+// would return to a privilege that does not exist.
+//
+// Only MPP is constrained.  The rest of mstatus is either plain storage, or a
+// field the description hardwires (UXL, SXL, SD and, since ADR 0007's
+// amendment, nothing else), and a hardwired field needs no legaliser: the
+// description's own `hardwired' keeps it.
+uint64_t
+Behavior_mstatus_mpp_legalise(void * /*self*/, uint64_t old, uint64_t written)
+{
+    constexpr uint64_t MppMask = LVX_FIELD_MSTATUS_MPP_MASK;
+    const uint64_t mpp =
+        (written & MppMask) >> LVX_FIELD_MSTATUS_MPP_SHIFT;
+    if (mpp == 0 || mpp == 3)
+        return written;                       // U or M: legal
+    return (written & ~MppMask) | (old & MppMask);
+}
+
+// Whether the current privilege is M.  The one access condition a CSR number's
+// own bits cannot express: bits [9:8] give the lowest privilege that may touch
+// the number, but "readable from below only while a gate field is set" -- which
+// is what mcounteren does for the unprivileged counter shadows -- needs the
+// current mode as well.
+//
+// The CSR dispatch has been calling this on every gated arm since the
+// read-only-by-number work, so it was a reachable stub: a `csrrw' to cycle or
+// any hpmcounter panicked rather than checking anything.
+bool
+Behavior_in_machine_mode(void *self)
+{
+    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
+    return lvxIsa(ctx->tc)->privilege() == 3;
+}
+
+// mip, assembled from the three machine interrupt input PINS rather than from
+// storage: software cannot write it, which is why the description gives it
+// `derived' and no register (ADR 0002 -- the implemented interrupts are 3 MSI,
+// 7 MTI and 11 MEI, and the custom range above 16 is reserved and empty).
+//
+// The pins live on the ISA because nothing in SE mode drives them yet: there is
+// no CLINT, and a timer or a software interrupt has nowhere to come from.  A
+// test drives them directly, which is what makes the interrupt path testable
+// before a platform exists.
+uint64_t
+Behavior_mip_from_pins(void *self)
+{
+    BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
+    return lvxIsa(ctx->tc)->interruptPins();
 }
 
 // `rfe' -- RISC-V mret, spelled rfe in the LVX encoding (ADR 0004: there is no

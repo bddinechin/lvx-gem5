@@ -31,7 +31,8 @@ constexpr RegClass matRegClass(MatRegClass, MatRegClassName, 0, debug::LvxRegs);
 constexpr RegClass ccRegClass(CCRegClass, CCRegClassName, 0, debug::LvxRegs);
 } // anonymous namespace
 
-ISA::ISA(const Params &p) : BaseISA(p, "lvx")
+ISA::ISA(const Params &p) : BaseISA(p, "lvx"),
+    postPins(p.post_pins), postTick(p.post_tick)
 {
     _regClasses.push_back(&intRegClass);
     _regClasses.push_back(&floatRegClass);
@@ -90,6 +91,28 @@ ISA::matchingExecuteTrigger(Addr addr) const
             continue;
         return i;
     }
+    return ~0u;
+}
+
+unsigned
+ISA::pendingInterrupt() const
+{
+    // Raise the configured pins once their tick has passed.  Polled rather than
+    // scheduled: this is called once per bundle anyway, so the comparison needs
+    // no EventQueue and cannot fire when nothing is asking.
+    if (postTick != 0 && curTick() >= postTick)
+        const_cast<ISA *>(this)->pins |= postPins;
+    if (pins == 0)
+        return ~0u;
+    const uint64_t mie = readMiscRegNoEffect(misc_reg::MIE);
+    const uint64_t mstatus = readMiscRegNoEffect(misc_reg::MSTATUS);
+    const bool mieBit = (mstatus >> LVX_FIELD_MSTATUS_MIE_SHIFT) & 1;
+    if (prv == 3 && !mieBit)
+        return ~0u;                     // masked only while running in M
+    const uint64_t ready = uint64_t(pins) & mie;
+    for (unsigned cause : { 11u, 3u, 7u })
+        if (ready & (uint64_t{1} << cause))
+            return cause;
     return ~0u;
 }
 

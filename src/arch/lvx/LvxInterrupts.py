@@ -1,4 +1,4 @@
-# LVX ISA support for gem5 — interrupt controller SimObject (SE-mode stub).
+# LVX ISA support for gem5 — interrupt controller SimObject.
 # SPDX-License-Identifier: BSD-3-Clause
 
 from m5.objects.BaseInterrupts import BaseInterrupts

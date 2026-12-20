@@ -49,6 +49,10 @@ enum : RegIndex
     // in it, SE mode having no firmware to do so (see Behavior_throw_MISALIGN).
     MTVEC = LVX_SRS_MTVEC,
 
+    // Machine interrupt enable; mip has no storage, being derived from the
+    // input pins (ADR 0002), so only the enable side is a register here.
+    MIE = LVX_SRS_MIE,
+
     // Sdtrig: tselect selects, tdata1/tdata2 are WINDOWS onto the selected
     // trigger rather than storage of their own.  See namespace trigger.
     TSELECT = LVX_SRS_TSELECT,

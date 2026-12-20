@@ -78,6 +78,45 @@ class LvxTrapFault : public FaultBase
     }
 };
 
+// An accepted interrupt.  Separate from LvxTrapFault because the state
+// transition differs in four ways that ADR 0010 forces rather than chooses:
+// mepc is the NEXT bundle's PC (an interrupt is taken BETWEEN bundles, so the
+// interrupted bundle retired), mcause sets bit 63, mtval is 0, and $mlvxtsp is
+// not written because no syllable faulted.  All four live in Event: interrupt.
+//
+// Taken between bundles is also why this needs no bundle undo: nothing is part
+// way through.  That is the same property the execute trigger has, and the
+// reason both were implementable before the write log existed.
+class LvxInterruptFault : public FaultBase
+{
+  protected:
+    uint64_t _cause;
+
+  public:
+    explicit LvxInterruptFault(uint64_t cause) : _cause(cause) {}
+
+    const char *name() const override { return "LVX interrupt"; }
+
+    void
+    invoke(ThreadContext *tc, const StaticInstPtr &inst = nullStaticInstPtr)
+        override
+    {
+        BehaviorContext ctx;
+        ctx.tc = tc;
+        // mepc is the next bundle's PC, which for an interrupt taken between
+        // bundles is the PC the thread is about to execute -- so instPC and the
+        // NPC the event reads are both the current thread PC.
+        ctx.instPC = tc->pcState().instAddr();
+        ctx.nextPC = tc->pcState().instAddr();
+
+        lvx_event_interrupt(&ctx, /*processor*/ nullptr, _cause);
+
+        std::unique_ptr<PCStateBase> pc(tc->pcState().clone());
+        pc->as<PCState>().set(ctx.nextPC);
+        tc->pcState(*pc);
+    }
+};
+
 } // namespace LvxISA
 } // namespace gem5
 

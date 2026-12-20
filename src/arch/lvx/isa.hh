@@ -42,10 +42,45 @@ class ISA : public BaseISA
     // windows onto it (misc_reg::trigger); the shim's readSfr/writeSfr do the
     // windowing, because the generated behaviour reaches CSRs through
     // readMiscRegNoEffect and never through readMiscReg.
+    // Current privilege, the 2-bit PRV Control storage: 3 = M, 0 = U, nothing
+    // between (ADR 0001 implements M/U only).  Real state rather than the
+    // constant U it was, because Event: trap writes M and Event: return
+    // restores mstatus.MPP into it -- with a no-op write both were silently
+    // discarded, and in_machine_mode had nothing to read.
+    //
+    // Reset is M: a core comes up in machine mode.  SE mode then runs user code
+    // in it, which is a divergence SE mode already has everywhere (it is its own
+    // firmware), and harmless while no check consults PRV.
+    RegVal prv = 3;
+
     struct Trigger { RegVal tdata1 = 0; RegVal tdata2 = 0; };
     std::array<Trigger, misc_reg::trigger::NumTriggers> triggers;
 
   public:
+    // The three machine interrupt input pins, in mip's own bit positions: MSI 3,
+    // MTI 7, MEI 11.  Not storage -- mip is derived and software cannot write
+    // it -- and nothing drives them in SE mode, there being no CLINT.  A test
+    // raises them directly, which is what makes interrupt delivery testable
+    // before a platform exists.
+    RegVal pins = 0;
+    uint64_t postPins = 0;
+    Tick postTick = 0;
+
+    // The pending-and-enabled machine interrupt, or ~0u for none.
+    //
+    // mip is derived from the pins and has no storage (ADR 0002); mie is a real
+    // CSR; and mstatus.MIE gates only while running IN M -- an M-mode interrupt
+    // is always taken in a less privileged mode, which is the RISC-V rule and
+    // why U-mode code cannot mask the machine timer.  Priority is RISC-V's own:
+    // external, then software, then timer.
+    unsigned pendingInterrupt() const;
+
+    RegVal interruptPins() const { return pins; }
+    void setInterruptPins(RegVal p) { pins = p; }
+
+    RegVal privilege() const { return prv; }
+    void setPrivilege(RegVal p) { prv = p; }
+
     Trigger &triggerAt(unsigned i) { return triggers[i]; }
     const Trigger &triggerAt(unsigned i) const { return triggers[i]; }
 

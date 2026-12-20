@@ -390,6 +390,43 @@ rollbackBundle(BehaviorContext *ctx)
     log->reset();
 }
 
+// Raise a data watchpoint if an armed trigger covers this access.
+//
+// Returns true when it did, and the caller must then NOT perform the access:
+// ADR 0010's atomicity says a trap discards the bundle's pending writes, and a
+// store that has already gone to memory is not among them -- memory has no undo
+// (MEMW availability 1 is what makes that sound for the FAULTING access, not for
+// one already done).  So the check comes BEFORE the access, which is also what
+// Sdtrig calls a "before" timing and the only one this port implements.
+//
+// Same delivery as every other trap: a Fault on the context, rolled back and
+// returned by executeMicro.  Gated on mtvec holding a handler for the same
+// reason the misaligned trap is -- with mtvec at its reset 0 a watchpoint would
+// send the program to address 0 silently.
+static bool
+raiseDataTrigger(BehaviorContext *ctx, Addr address, uint64_t mask,
+                 bool isStore)
+{
+    if (!ctx->writeLog)
+        return false;
+    const unsigned bytes = mask == 0 ? 0 : 64 - __builtin_clzll(mask);
+    if (bytes == 0)
+        return false;
+    ISA *isa = lvxIsa(ctx->tc);
+    if (isa->matchingDataTrigger(address, bytes, isStore) == ~0u)
+        return false;
+    if (readSfr(ctx->tc, misc_reg::MTVEC) == 0)
+        return false;
+    // Cause 3, breakpoint, as ADR 0011 requires: mcontrol6.action is WARL
+    // accepting 0 only, which raises a breakpoint exception and never enters a
+    // debug mode this core does not have.  mtval is the watched ADDRESS, which
+    // is what a debugger reports.
+    ctx->trapFault = std::make_shared<LvxTrapFault>(
+        ctx->bundlePC, /*cause*/ 3, address, ctx->syllable);
+    return true;
+}
+
+
 
 // --- phase driver -------------------------------------------------------------
 
@@ -1236,6 +1273,9 @@ Behavior_MEM_load(void *self, uint64_t addr, int256_t byteMask,
     uint64_t mask = byteMask.words[0];
     int256_t result = int256_zero;
 
+    if (raiseDataTrigger(ctx, address, mask, /*isStore=*/false))
+        return result;
+
     // Served through MinorCPU's load/store queue, in two passes: see
     // MemPhase (shim.hh). This is the only path on which the data cache is
     // accessed at all -- the proxy read below is functional and reaches
@@ -1320,6 +1360,9 @@ Behavior_MEM_store(void *self, uint64_t addr, int256_t byteMask,
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     Addr address = (Addr)addr;
     uint64_t mask = byteMask.words[0];
+
+    if (raiseDataTrigger(ctx, address, mask, /*isStore=*/true))
+        return;
 
     // Through the queue, as for a load. A store's MemComplete pass has
     // nothing to do: writeMem took the data at MemIssue, and what comes back

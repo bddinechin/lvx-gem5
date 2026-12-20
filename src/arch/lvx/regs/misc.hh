@@ -166,6 +166,10 @@ typeOf(uint64_t tdata1)
 
 // mcontrol6's `execute' bit: the trigger watches instruction fetch rather than
 // a data access, which is what makes an address match testable at fetch.
+inline constexpr uint64_t Mcontrol6Load =
+    uint64_t{1} << LVX_FIELD_TDATA1_MCONTROL6_LOAD_SHIFT;
+inline constexpr uint64_t Mcontrol6Store =
+    uint64_t{1} << LVX_FIELD_TDATA1_MCONTROL6_STORE_SHIFT;
 inline constexpr uint64_t Mcontrol6Execute =
     uint64_t{1} << LVX_FIELD_TDATA1_MCONTROL6_EXECUTE_SHIFT;
 

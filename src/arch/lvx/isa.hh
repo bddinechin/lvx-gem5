@@ -92,6 +92,11 @@ class ISA : public BaseISA
     // An armed execute trigger matching this address, or ~0u for none.
     unsigned matchingExecuteTrigger(Addr addr) const;
 
+    // The same for a DATA access: an armed mcontrol6 trigger whose LOAD or
+    // STORE bit matches the direction and whose tdata2 falls within the bytes
+    // touched.  ~0u for none.
+    unsigned matchingDataTrigger(Addr addr, unsigned bytes, bool isStore) const;
+
     PCStateBase *
     newPCState(Addr new_inst_addr = 0) const override
     {

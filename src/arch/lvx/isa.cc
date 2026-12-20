@@ -116,6 +116,36 @@ ISA::pendingInterrupt() const
     return ~0u;
 }
 
+// An armed data trigger this access matches.
+//
+// The ADDRESS RANGE is the point: a watchpoint names one address and an access
+// covers several bytes, so the trigger fires when tdata2 falls ANYWHERE in the
+// bytes touched -- a watch on a struct field must fire on the 8-byte store that
+// overwrites it, not only on a store whose base happens to equal it.  Sdtrig's
+// MATCH field offers NAPOT and the chained >=/< pair for ranges on the trigger
+// side; this is the other side, the access's own width.
+//
+// LOAD and STORE are separate bits and both may be set, so a trigger can watch
+// either direction or both; ADR 0011's uniform eight is what makes that useful,
+// since any of them can be a watchpoint.
+unsigned
+ISA::matchingDataTrigger(Addr addr, unsigned bytes, bool isStore) const
+{
+    namespace trig = misc_reg::trigger;
+    for (unsigned i = 0; i < trig::NumTriggers; i++) {
+        const Trigger &t = triggers[i];
+        if (trig::typeOf(t.tdata1) != trig::TypeMcontrol6)
+            continue;
+        const uint64_t want = isStore ? trig::Mcontrol6Store
+                                      : trig::Mcontrol6Load;
+        if (!(t.tdata1 & want))
+            continue;
+        if (t.tdata2 >= addr && t.tdata2 < addr + bytes)
+            return i;
+    }
+    return ~0u;
+}
+
 bool
 ISA::fetchRedirect(PCStateBase &next_pc) const
 {

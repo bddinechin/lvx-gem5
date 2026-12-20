@@ -702,6 +702,22 @@ LvxStaticInst::executeMicro(ExecContext *xc, trace::InstRecord *traceData,
     // has run, so the write buffer is not a prerequisite for this trap.
     if (mi == 0) {
         const Addr pc = xc->pcState().instAddr();
+
+        // A pending interrupt, taken BETWEEN bundles -- which is what this
+        // point is: the head micro-op, before any syllable of the bundle has
+        // read or written.  So mepc is this bundle's PC, the one that has not
+        // run, and no bundle undo is needed.
+        //
+        // RAISED HERE AND NOT THROUGH BaseInterrupts, which is where it belongs
+        // and where it cannot work: BaseCPU::checkInterrupts is
+        // `FullSystem && interrupts[tid]->checkInterrupts()', so gem5 never
+        // polls an interrupt controller in SE mode whatever drives its pins.
+        // LvxISA::Interrupts implements the same decision for the day this port
+        // runs full-system; until then the ISS asks for itself.
+        const unsigned irq = isa->pendingInterrupt();
+        if (irq != ~0u)
+            return std::make_shared<LvxInterruptFault>(irq);
+
         if (isa->matchingExecuteTrigger(pc) != ~0u) {
             return std::make_shared<LvxTrapFault>(
                 pc, /*cause*/ 3 /*breakpoint*/, /*tval*/ pc);

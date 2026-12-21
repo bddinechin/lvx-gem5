@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iomanip>
 #include <sstream>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "base/trace.hh"
 #include "cpu/exec_context.hh"
 #include "cpu/thread_context.hh"
+#include "debug/LvxBundle.hh"
 #include "debug/LvxDecode.hh"
 
 namespace gem5
@@ -282,6 +284,7 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
         si.opcode = (unsigned)op;
         si.exu = (unsigned)exu;
         si.byteOffset = ins.opcodeIndex * sizeof(uint32_t);
+        si.nsyll = n;
         lvx_decode_operands(si.opcode, words, si.decoded);
     }
 
@@ -662,6 +665,32 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
         for (unsigned k = 0; k < numSubInsts; k++)
             runPhase(be.ctx[k], subInsts[k].opcode, BehaviorFetch,
                      subInsts[k].decoded);
+
+        // The bundle trace, once per bundle execution, at the head micro-op:
+        // this is the point the bundle is known to run (a trapped bundle
+        // re-executes and is traced again, as a fetch unit would refetch it).
+        //
+        //   LVXB pc=<hex> n=<syllables> w=<syll0>,<syll1>,... s=<exu>:<idx>:<len>,...
+        //
+        // w lists the bundle's syllables in memory order; each s= entry is one
+        // instruction: the issue slot it was steered to (Exu, 0 BCU0 .. 9 EXT1),
+        // the index of its main syllable in w, and how many syllables it spans
+        // (main + extensions).  Redirects are implicit in the PC sequence.
+        // Native bundles only -- an RV-mode word is not a bundle.
+        if (debug::LvxBundle && !machInst.rv) {
+            std::ostringstream ss;
+            ss << "LVXB pc=" << std::hex << base << std::dec
+               << " n=" << machInst.nsyll << " w=";
+            for (unsigned k = 0; k < machInst.nsyll; k++)
+                ss << (k ? "," : "") << std::hex << std::setw(8)
+                   << std::setfill('0') << machInst.syllables[k] << std::dec;
+            ss << " s=";
+            for (unsigned k = 0; k < numSubInsts; k++)
+                ss << (k ? "," : "") << subInsts[k].exu << ':'
+                   << subInsts[k].byteOffset / sizeof(uint32_t) << ':'
+                   << subInsts[k].nsyll;
+            DPRINTF(LvxBundle, "%s\n", ss.str());
+        }
     }
 
     // The snapshot has to be this bundle's. It cannot not be -- commit is in

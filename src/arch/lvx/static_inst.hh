@@ -63,6 +63,10 @@ struct SubInst
     // numbering matches the assembler's LVX_EXU enum (gas tc-lvx.c), which is
     // what encodes the steering in the first place.
     unsigned exu = 0;
+    // Syllables this instruction spans: its main plus 0-2 extensions.  What
+    // the LvxBundle trace reports per slot, so an RTL de-bundler can be held
+    // to the ISS's attribution of extension syllables (lvx-rtl).
+    unsigned nsyll = 1;
     uint64_t decoded[MaxOperandsPerInst] = {};
 };
 

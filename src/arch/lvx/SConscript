@@ -82,6 +82,9 @@ SimObject('LvxCPU.py', sim_objects=[], tags=['lvx isa'])
 
 DebugFlag('LvxRegs', tags=['lvx isa'])
 DebugFlag('LvxDecode', tags=['lvx isa'])
+# One line per executed bundle -- PC, syllables, and the slot each instruction
+# was steered to -- for replaying the ISS against an RTL front end (lvx-rtl).
+DebugFlag('LvxBundle', tags=['lvx isa'])
 
 # Added incrementally as the port is built up (Phase 1):
 #   process.cc / LvxSeWorkload.py - SE-mode process/ABI, scall -> SyscallDesc

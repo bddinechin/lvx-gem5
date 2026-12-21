@@ -752,6 +752,18 @@ LvxStaticInst::executeMicro(ExecContext *xc, trace::InstRecord *traceData,
         // polls an interrupt controller in SE mode whatever drives its pins.
         // LvxISA::Interrupts implements the same decision for the day this port
         // runs full-system; until then the ISS asks for itself.
+        // A debugger watchpoint that tripped during the PREVIOUS bundle.
+        // Reported here, at the head micro-op before anything of this bundle
+        // has run, which is after-timing from the watched access's point of
+        // view: the write committed, and gdb resumes at this bundle.  See
+        // ISA::PendingWatch for why the debugger's timing is the opposite of
+        // the guest trigger's.
+        auto &pw = isa->pendingWatch();
+        if (pw.armed) {
+            pw.armed = false;
+            return std::make_shared<LvxWatchFault>(pc, pw.address, pw.slot);
+        }
+
         const unsigned irq = isa->pendingInterrupt();
         if (irq != ~0u)
             return std::make_shared<LvxInterruptFault>(irq);

@@ -27,6 +27,8 @@ struct LvxISAParams;
 namespace LvxISA
 {
 
+class RemoteGDB;
+
 class ISA : public BaseISA
 {
   protected:
@@ -54,6 +56,14 @@ class ISA : public BaseISA
     RegVal prv = 3;
 
     struct Trigger { RegVal tdata1 = 0; RegVal tdata2 = 0; };
+
+  public:
+    struct PendingWatch
+    { bool armed = false; Addr address = 0; unsigned slot = 0; };
+
+  private:
+    RemoteGDB *_debugger = nullptr;
+    PendingWatch _pendingWatch;
     std::array<Trigger, misc_reg::trigger::NumTriggers> triggers;
 
   public:
@@ -83,6 +93,40 @@ class ISA : public BaseISA
 
     Trigger &triggerAt(unsigned i) { return triggers[i]; }
     const Trigger &triggerAt(unsigned i) const { return triggers[i]; }
+
+    // The gdb stub, when one has armed a watchpoint.
+    //
+    // WHY THE ISA HOLDS THIS.  The eight comparators serve two masters: guest
+    // M-mode code, whose trigger raises a breakpoint exception, and a debugger,
+    // whose trigger must halt to the debugger instead.  ADR 0011 declined
+    // mcontrol6.action=1 -- this core has no debug mode -- so the distinction
+    // cannot live in tdata1, and the memory path needs to make it without
+    // including remote_gdb.hh.  A pointer here is the narrowest coupling that
+    // works: set by the stub when it arms its first watchpoint, and read only
+    // on a path a comparator has already matched.
+    //
+    // It is simulator plumbing, not architectural state: no instruction can
+    // read it, and guest code reading tdata1 sees an ordinary armed trigger --
+    // which is also what guest code sees on hardware with an external debug
+    // module attached.
+    void setDebugger(RemoteGDB *g) { _debugger = g; }
+    RemoteGDB *debugger() const { return _debugger; }
+
+    // A debugger watchpoint that has tripped and not yet been reported.
+    //
+    // AFTER TIMING, AND THAT IS THE OPPOSITE OF THE GUEST TRIGGER, for a reason
+    // that only looks inconsistent.  A guest trigger raises an architectural
+    // trap, so it must fire BEFORE the access: a trap discards the bundle's
+    // pending writes and a store already in memory is not among them, memory
+    // having no undo.  A debugger watchpoint raises nothing -- it lets the
+    // bundle finish and halts at the next boundary -- so it needs no undo and
+    // can report AFTER, which is what gdb's resume model requires.
+    //
+    // Before timing hangs gdb outright: it stops at the storing bundle, the
+    // write has not happened, the user continues, the same bundle runs, the
+    // same trigger fires, forever.  Measured as a 300-second timeout before
+    // this was split from the guest path.
+    PendingWatch &pendingWatch() { return _pendingWatch; }
 
     BundleExec &bundleExec() { return _bundleExec; }
     using Params = LvxISAParams;

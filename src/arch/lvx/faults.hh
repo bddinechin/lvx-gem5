@@ -78,6 +78,41 @@ class LvxTrapFault : public FaultBase
     }
 };
 
+// A DEBUGGER's watchpoint, which is not an architectural trap at all.
+//
+// It exists because the two kinds of trigger have to do different things.  A
+// guest-armed mcontrol6 raises a breakpoint exception to M-mode -- ADR 0011
+// makes action WARL accepting 0 only, this core having no debug mode.  A
+// gdb-armed one must halt to the debugger, which is the simulator's own
+// channel and no part of the ISA: no mepc, no mcause, no privilege change,
+// nothing a guest can observe.
+//
+// WHY IT IS A FAULT RATHER THAN AN IMMEDIATE CALL.  BaseRemoteGDB::trap()
+// enters the gdb command loop and blocks there, so it must run at a safe
+// point; gem5's own HardBreakpoint only ever calls it from a PCEvent.  Raising
+// it as a fault means executeMicro rolls the bundle back and returns it, and
+// invoke() then runs at a bundle boundary with no half-executed syllable --
+// which is also what makes the Sdtrig "before" timing hold for a debugger
+// watchpoint: the access that tripped it has not happened, so the user sees
+// memory as it was.
+class LvxWatchFault : public FaultBase
+{
+  protected:
+    Addr _pc;              // the bundle that did not execute; gdb resumes here
+    Addr _address;         // the data address gdb is told about
+    unsigned _slot;        // which trigger, for watch/rwatch/awatch
+
+  public:
+    LvxWatchFault(Addr pc, Addr address, unsigned slot)
+        : _pc(pc), _address(address), _slot(slot)
+    {}
+
+    const char *name() const override { return "LVX debugger watchpoint"; }
+
+    void invoke(ThreadContext *tc,
+                const StaticInstPtr &inst = nullStaticInstPtr) override;
+};
+
 // An accepted interrupt.  Separate from LvxTrapFault because the state
 // transition differs in four ways that ADR 0010 forces rather than chooses:
 // mepc is the NEXT bundle's PC (an interrupt is taken BETWEEN bundles, so the

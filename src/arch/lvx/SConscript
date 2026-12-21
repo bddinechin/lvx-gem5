@@ -59,6 +59,10 @@ except IOError:
 if len(_cores) != 1:
     error("arch/lvx: %s names %s, so this build's core is ambiguous; the gdb "
           "stub would describe the wrong ISA" % (_enums, _cores or 'no core'))
+# Out-of-line fault bodies.  Only the debugger watchpoint is here, because its
+# invoke() needs the gdb stub and faults.hh is included by the execution path.
+Source('faults.cc', tags=['lvx isa'])
+
 # Scoped to this one file with append=, not env.Append: appending to the
 # shared env would change the signature of every object built after this
 # point and so rebuild most of gem5 for a string only this file reads.

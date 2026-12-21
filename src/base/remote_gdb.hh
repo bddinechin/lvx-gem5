@@ -333,6 +333,20 @@ class BaseRemoteGDB
     virtual void insertHardBreak(Addr addr, size_t kind);
     virtual void removeHardBreak(Addr addr, size_t kind);
 
+    // Watchpoints (Z2/Z3/Z4).  The base throws Unsupported, as it did inline
+    // before these existed; an architecture with watchpoint hardware overrides
+    // them.  They are a seam rather than an implementation because there is no
+    // target-independent way to watch an address: gem5's HardBreakpoint is a
+    // PCEvent, and no PC corresponds to "this data was touched".
+    //
+    // `kind' is gdb's length in bytes for all three.
+    // Return false to tell gdb the watchpoint cannot be set; the dispatch
+    // turns that into the protocol's "unsupported" reply.  A bool rather than
+    // an exception because the exception type is private to remote_gdb.cc and
+    // an architecture override lives in another file.
+    virtual bool insertHardWatch(Addr addr, size_t kind, char type);
+    virtual bool removeHardWatch(Addr addr, size_t kind, char type);
+
     void sendTPacket(GDBSignal sig, ContextID id,
       const std::string& stopReason);
     void sendSPacket(GDBSignal sig);

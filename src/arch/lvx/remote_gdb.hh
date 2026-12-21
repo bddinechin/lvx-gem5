@@ -158,6 +158,56 @@ class RemoteGDB : public BaseRemoteGDB
     /* Every LVX syllable is four bytes, and a breakpoint replaces one. */
     bool checkBpKind(size_t kind) override { return kind == 4; }
 
+    /* Z2/Z3/Z4 -- a watchpoint goes into the Sdtrig trigger bank, so gdb drives
+     * the same eight comparators guest M-mode code drives through tdata1/tdata2
+     * (ADR 0011's argument for eight uniform triggers over 4+4: a debugger may
+     * want six breakpoints and two watchpoints, or the reverse).
+     *
+     * WHAT A WATCH COVERS, stated because it is narrower than gdb's request.
+     * gdb asks for a RANGE -- `Z2 addr,len' -- and mcontrol6's comparator holds
+     * ONE address, so a trigger is armed at `addr' and fires when an access
+     * covers that address.  Whole-object watches therefore work, because an
+     * access to an object touches its base; a write to a field ABOVE the base
+     * that does not also touch the base is missed.  Covering the range
+     * properly needs mcontrol6's NAPOT `match' mode, which this port does not
+     * implement, and spending one of eight triggers per byte is not an
+     * alternative.  lvxWatchLenCovered() is where that would change. */
+    bool insertHardWatch(Addr addr, size_t kind, char type) override;
+    bool removeHardWatch(Addr addr, size_t kind, char type) override;
+
+  public:
+    /* WHICH TRIGGERS BELONG TO THE DEBUGGER, and why that has to be recorded
+     * outside the architecture.
+     *
+     * A guest-armed trigger raises a breakpoint EXCEPTION to M-mode: ADR 0011
+     * makes mcontrol6.action WARL accepting 0 only, because this core has no
+     * debug mode to enter.  A gdb-armed one must do the other thing -- halt to
+     * the debugger -- and that is not an architectural behaviour at all, it is
+     * the simulator's own debug channel.  Real hardware distinguishes them with
+     * action=1; here the distinction cannot live in tdata1 without inventing
+     * the debug mode the ADR declined, so it lives in the stub.
+     *
+     * The consequence is deliberate: guest code that reads tdata1 sees an
+     * ordinary armed trigger and cannot tell a debugger is watching, which is
+     * also true of hardware with an external debug module. */
+    bool ownsTrigger(unsigned slot) const
+    { return slot < 8 && (gdbTriggers & (1u << slot)); }
+
+    /* The stop reply gdb wants for this slot: watch/rwatch/awatch by the Z
+     * packet that armed it. */
+    const char *watchKindFor(unsigned slot) const
+    {
+        switch (slot < 8 ? gdbWatchType[slot] : '2') {
+          case '3': return "rwatch";
+          case '4': return "awatch";
+          default:  return "watch";
+        }
+    }
+
+  protected:
+    uint8_t gdbTriggers = 0;
+    char gdbWatchType[8] = {};
+
     /* Finish the instruction before telling gdb the step is done -- see the
      * head of this file. */
     void singleStep() override;

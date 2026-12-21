@@ -1600,6 +1600,9 @@ BaseRemoteGDB::cmdClrHwBkpt(GdbCommand::Context &ctx)
       case GdbWriteWp:
       case GdbReadWp:
       case GdbAccWp:
+        if (!removeHardWatch(addr, kind, sub_cmd))
+            throw Unsupported();
+        break;
       default: // unknown
         throw Unsupported();
     }
@@ -1633,12 +1636,30 @@ BaseRemoteGDB::cmdSetHwBkpt(GdbCommand::Context &ctx)
       case GdbWriteWp:
       case GdbReadWp:
       case GdbAccWp:
+        if (!insertHardWatch(addr, kind, sub_cmd))
+            throw Unsupported();
+        break;
       default: // unknown
         throw Unsupported();
     }
     send("OK");
 
     return true;
+}
+
+// Default: no watchpoint hardware.  Same answer gdb got when these three cases
+// fell through to Unsupported inline -- an architecture that has the hardware
+// overrides them.
+bool
+BaseRemoteGDB::insertHardWatch(Addr addr, size_t kind, char type)
+{
+    return false;
+}
+
+bool
+BaseRemoteGDB::removeHardWatch(Addr addr, size_t kind, char type)
+{
+    return false;
 }
 
 } // namespace gem5

@@ -9,7 +9,9 @@
 
 #include "base/str.hh"
 
+#include "arch/lvx/isa.hh"
 #include "arch/lvx/pcstate.hh"
+#include "arch/lvx/regs/misc.hh"
 #include "base/trace.hh"
 #include "cpu/thread_context.hh"
 #include "debug/GDBAcc.hh"
@@ -200,6 +202,104 @@ RemoteGDB::getXferFeaturesRead(const std::string &annex, std::string &output)
         << "</target>\n";
 
     output = xml.str();
+    return true;
+}
+
+// --- watchpoints: Z2/Z3/Z4 into the Sdtrig trigger bank ---------------------
+//
+// gdb drives the same eight comparators guest M-mode code drives, which is
+// ADR 0011's whole argument for eight uniform triggers rather than the
+// inherited 4 breakpoints + 4 watchpoints: a session may want six of one.
+//
+// The direction comes from the packet -- Z2 write, Z3 read, Z4 access -- and
+// becomes mcontrol6's STORE and LOAD bits, which is a closer fit than it looks:
+// those are separate bits and both may be set, so Z4 is one trigger and not
+// two.
+//
+// WHAT IS NOT COVERED: gdb's length.  See the note on the declaration -- the
+// comparator holds one address, so the trigger is armed at `addr' and fires on
+// any access covering it.  Whole-object watches work; a write to a field above
+// the base that misses the base is missed.  Saying so here because an
+// unreported gap in a debugger feature is worse than a missing feature.
+
+namespace
+{
+
+// The trigger a gdb watchpoint would use for this address, or NumTriggers if
+// the bank is full.  Reuses an existing mcontrol6 trigger on the same address
+// so that Z2 then Z4 on one variable re-arms rather than consuming two.
+unsigned
+findWatchSlot(LvxISA::ISA *isa, Addr addr, bool wantFree)
+{
+    namespace trig = misc_reg::trigger;
+    unsigned freeSlot = trig::NumTriggers;
+    for (unsigned i = 0; i < trig::NumTriggers; i++) {
+        const auto &t = isa->triggerAt(i);
+        if (trig::typeOf(t.tdata1) == trig::TypeMcontrol6 && t.tdata2 == addr)
+            return i;
+        if (wantFree && t.tdata1 == 0 && freeSlot == trig::NumTriggers)
+            freeSlot = i;
+    }
+    return wantFree ? freeSlot : trig::NumTriggers;
+}
+
+uint64_t
+watchBitsFor(char type)
+{
+    namespace trig = misc_reg::trigger;
+    switch (type) {
+      case '3':  return trig::Mcontrol6Load;                      // read
+      case '4':  return trig::Mcontrol6Load | trig::Mcontrol6Store; // access
+      default:   return trig::Mcontrol6Store;                     // '2', write
+    }
+}
+
+} // namespace
+
+bool
+RemoteGDB::insertHardWatch(Addr addr, size_t kind, char type)
+{
+    namespace trig = misc_reg::trigger;
+    auto *isa = static_cast<LvxISA::ISA *>(
+        system()->threads[0]->getIsaPtr());
+
+    const unsigned slot = findWatchSlot(isa, addr, /*wantFree*/ true);
+    if (slot >= trig::NumTriggers) {
+        // Eight is the architecture's number, so this is a real limit and not
+        // an implementation shortcut; gdb reports "Target does not support
+        // this type of hardware watchpoint" and the user can delete one.
+        DPRINTF(GDBMisc, "no free trigger for watchpoint at %#x\n", addr);
+        return false;
+    }
+
+    isa->setDebugger(this);
+    auto &t = isa->triggerAt(slot);
+    t.tdata1 = (trig::TypeMcontrol6 << trig::TypeShift) | watchBitsFor(type);
+    t.tdata2 = addr;
+    gdbTriggers |= (1u << slot);
+    gdbWatchType[slot] = type;
+    DPRINTF(GDBMisc, "watchpoint at %#x (len %llu, type %c) -> trigger %u\n",
+            addr, (unsigned long long)kind, type, slot);
+    return true;
+}
+
+bool
+RemoteGDB::removeHardWatch(Addr addr, size_t kind, char type)
+{
+    namespace trig = misc_reg::trigger;
+    auto *isa = static_cast<LvxISA::ISA *>(
+        system()->threads[0]->getIsaPtr());
+
+    const unsigned slot = findWatchSlot(isa, addr, /*wantFree*/ false);
+    if (slot >= trig::NumTriggers)
+        return false;
+
+    auto &t = isa->triggerAt(slot);
+    t.tdata1 = 0;
+    t.tdata2 = 0;
+    gdbTriggers &= ~(1u << slot);
+    gdbWatchType[slot] = 0;
+    DPRINTF(GDBMisc, "watchpoint at %#x removed from trigger %u\n", addr, slot);
     return true;
 }
 

@@ -400,9 +400,15 @@ rollbackBundle(BehaviorContext *ctx)
 // Sdtrig calls a "before" timing and the only one this port implements.
 //
 // Same delivery as every other trap: a Fault on the context, rolled back and
-// returned by executeMicro.  Gated on mtvec holding a handler for the same
-// reason the misaligned trap is -- with mtvec at its reset 0 a watchpoint would
-// send the program to address 0 silently.
+// returned by executeMicro.  A GUEST-armed trigger is gated on mtvec holding a
+// handler, for the same reason the misaligned trap is -- with mtvec at its
+// reset 0 it would send the program to address 0 silently.  A DEBUGGER-armed
+// one is not gated, having no handler to reach.
+
+// Defined in faults.cc, which already includes the stub; declared here so the
+// execution path does not pull remote_gdb.hh in.
+bool lvxGdbOwnsTrigger(ThreadContext *tc, unsigned slot);
+
 static bool
 raiseDataTrigger(BehaviorContext *ctx, Addr address, uint64_t mask,
                  bool isStore)
@@ -413,8 +419,37 @@ raiseDataTrigger(BehaviorContext *ctx, Addr address, uint64_t mask,
     if (bytes == 0)
         return false;
     ISA *isa = lvxIsa(ctx->tc);
-    if (isa->matchingDataTrigger(address, bytes, isStore) == ~0u)
+    const unsigned slot = isa->matchingDataTrigger(address, bytes, isStore);
+    if (slot == ~0u)
         return false;
+
+    // TWO KINDS OF TRIGGER, ONE COMPARATOR.  A trigger gdb armed halts to the
+    // debugger; one guest M-mode armed raises a breakpoint exception.  Same
+    // eight comparators, and the difference cannot live in tdata1 without the
+    // debug mode ADR 0011 declined, so the stub records which slots are its own
+    // -- exactly the split an external debug module makes in hardware.
+    if (lvxGdbOwnsTrigger(ctx->tc, slot)) {
+        // RECORDED, NOT RAISED, and the access is allowed to proceed.
+        //
+        // A debugger watchpoint reports AFTER the access, unlike the guest
+        // trigger below.  That is not an inconsistency: the guest trigger
+        // raises an architectural trap, which discards the bundle's pending
+        // writes and so must check first, memory having no undo.  This one
+        // raises nothing -- the bundle finishes and the halt happens at the
+        // next boundary -- so it needs no undo, and gdb's resume model
+        // REQUIRES after: stopping before the write means the user continues,
+        // the same bundle runs, the same trigger fires, forever.  Measured as
+        // a 300-second gdb timeout when this path rolled the bundle back.
+        //
+        // No mtvec gate either: there is no handler to reach, and requiring
+        // one would mean watchpoints worked only after firmware set mtvec.
+        auto &pw = isa->pendingWatch();
+        pw.armed = true;
+        pw.address = address;
+        pw.slot = slot;
+        return false;
+    }
+
     if (readSfr(ctx->tc, misc_reg::MTVEC) == 0)
         return false;
     // Cause 3, breakpoint, as ADR 0011 requires: mcontrol6.action is WARL

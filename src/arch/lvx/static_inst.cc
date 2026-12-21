@@ -2,6 +2,7 @@
  * LVX ISA support for gem5 — LvxStaticInst (Layer C) implementation.
  * SPDX-License-Identifier: BSD-3-Clause
  */
+#include "arch/lvx/bundle_resources.hh"
 #include "arch/lvx/static_inst.hh"
 
 #include <algorithm>
@@ -287,6 +288,14 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
         si.nsyll = n;
         lvx_decode_operands(si.opcode, words, si.decoded);
     }
+
+    // THE BUNDLING RULE, which nothing in the ISS applied until now: for every
+    // resource, what the bundle's instructions reserve must fit its
+    // availability.  Here rather than in the decoder because this is where the
+    // per-syllable opcodes exist, and free because this constructor IS the
+    // decode-cache miss path -- once per distinct bundle encoding, not per
+    // execution.  Warns by default; LVX_STRICT_BUNDLES=1 makes it fatal.
+    lvxCheckBundleResources(subInsts, numSubInsts);
 
     buildMicroOrder();
 }

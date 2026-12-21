@@ -11,6 +11,13 @@
 #
 # Reached from the top level as `make check-iss`.
 #
+# THE BUNDLING RULE IS FATAL HERE.  The ISS warns by default when a bundle
+# over-uses a resource -- it is decodable, so a panic would abandon a run over
+# something the hardware would execute -- but a warning in a gate is a warning
+# nobody reads.  Under this suite it is fatal, so a bundler that emits an
+# illegal bundle fails a test instead of printing into a log.
+export LVX_STRICT_BUNDLES="${LVX_STRICT_BUNDLES:-1}"
+#
 # The check_*.sh are discovered by glob rather than listed, so a new one is
 # picked up without editing anything -- the alternative is a list that silently
 # stops covering what it names.

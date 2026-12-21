@@ -26,7 +26,8 @@
 #include <stdint.h>
 
 #include "arch/lvx/behavior_rt.h"          /* OperandDecoded */
-#include "arch/lvx/generated/lvx_enums.h"   /* Opcode, Register enums */
+#include "arch/lvx/generated/lvx_enums.h"      /* Opcode, Register enums */
+#include "arch/lvx/generated/lvx_reservations.h" /* LVX_SCHED_* */
 
 /* The tuples wrap each extraction expression as DECODE(<stmts>); unwrap it to
  * the bare statements. (ENCODE(...) fields are never used here.) */
@@ -171,6 +172,24 @@ static const OpDesc operand_desc[OperandId__NUM] = {
 #undef OPERAND
 
 static const int opset__UNDEF[] = { -1 };
+
+/* ------------------------------------------------------------------ *
+ * 5b. Opcode -> Scheduling, for the bundling-rule check.              *
+ *                                                                     *
+ * Lives HERE rather than beside the check in bundle_resources.hh for   *
+ * one reason: Opcode.def's rows are sparse designated initializers,    *
+ * which C accepts and C++ does not ("sorry, unimplemented: non-trivial *
+ * designated initializers not supported").  This file is compiled as C *
+ * and already X-macro-expands the same table for opcode_opset, so the  *
+ * idiom and the compiler are both already here.                        *
+ * ------------------------------------------------------------------ */
+#define SCHEDULING(x) LVX_SCHED_##x
+const unsigned char lvx_opcode_scheduling[Opcode__NUM] = {
+#define Opcode(ID, SCH, DC, CW, OPS, INC, MN, SY, AA) [Opcode_##ID] = SCH,
+#include "arch/lvx/generated/Opcode.def"
+#undef Opcode
+};
+#undef SCHEDULING
 
 /* ------------------------------------------------------------------ *
  * 6. Opcode -> operand-set array.                                    *

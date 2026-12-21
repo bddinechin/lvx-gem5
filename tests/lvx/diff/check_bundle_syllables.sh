@@ -127,6 +127,13 @@ gen_legal() {   # gen_legal <nloads> <out.s>
 # Four main syllables plus the IMMX they carry, plus one per load.  At the old
 # cap of 8 this is 12 and 14, which is what the literals used to say -- so this
 # reproduces the previous expectations rather than re-guessing them.
+#
+# NOT THE ISA'S MAXIMUM, and this test never measured one.  It fills the four
+# TINY slots and adds loads, which at cap 6 reaches 12; lvx-mds measured the
+# actual reachable bundle on 2026-12-21 at 14 syllables / 56 bytes, using two
+# xcopyo on the EXT units plus a store and a branch, with a ninth instruction
+# refused by MEMW, XFER and AUXW.  The bound to build to is neither: it is
+# LVX_MAX_BUNDLE_WORDS, 16 words / 64 bytes.  This is a legality test.
 wsmall=$(( 4 + IMMXCAP ))
 wceil=$(( 4 + IMMXCAP + 2 ))
 
@@ -202,11 +209,18 @@ syllables() {
     if ! timeout 300 "$GEM5" --debug-flags=LvxDecode \
             --outdir="$work/m5-$name" "$RUNCFG" "$work/$name.elf" \
             < /dev/null > "$work/$name.out" 2> "$work/$name.err"; then
-        # Two ways the ISS can refuse: the buffer bound (MaxBundleSyllables)
-        # and the malformed-bundle report that b4eca480a1/c3820ffd44 added for
-        # a syllable it cannot steer or an IMMX run it cannot attribute.  Both
-        # are the diagnostic this test wants; neither is a silent truncation.
-        if grep -qE 'MaxBundleSyllables|malformed|too many (IMMX|ALU|LSU|EXT)' \
+        # THREE ways the ISS can refuse, and this list is its refusal
+        # vocabulary: the buffer bound (MaxBundleSyllables); the
+        # malformed-bundle report that b4eca480a1/c3820ffd44 added for a
+        # syllable it cannot steer or an IMMX run it cannot attribute; and
+        # since 2026-12-21 the bundling rule itself ("over-uses <resource>"),
+        # which run_checks.sh makes fatal.  All three are the diagnostic this
+        # test wants; none is a silent truncation.
+        #
+        # The third one is why these spliced cases are refused at all now: they
+        # over-subscribe TINY and IMMX by construction, which until this check
+        # existed was something only gas would have objected to.
+        if grep -qE 'MaxBundleSyllables|malformed|over-uses|too many (IMMX|ALU|LSU|EXT)' \
                 "$work/$name.err"; then echo panic
         else echo fail; fi
         return
@@ -243,7 +257,7 @@ for pair in "$wsmall blegal$wsmall" "$wceil blegal$wceil"; do
     got=$(syllables "$name")
     if [ "$got" = "$want" ]; then
         if [ "$want" = "$wceil" ]; then
-            printf 'legal-%-13s PASS (one bundle of %s syllables, the ISA ceiling)\n' "$wceil" "$wceil"
+            printf 'legal-%-13s PASS (one bundle of %s syllables)\n' "$wceil" "$wceil"
         else
             printf 'legal-%-13s PASS (one bundle of %s syllables)\n' "$wsmall" "$wsmall"
         fi

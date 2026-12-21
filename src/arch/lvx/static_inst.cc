@@ -689,7 +689,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
         if (debug::LvxBundle && !machInst.rv) {
             std::ostringstream ss;
             ss << "LVXB pc=" << std::hex << base << std::dec
-               << " n=" << machInst.nsyll << " w=";
+               << " n=" << (unsigned)machInst.nsyll << " w=";   // nsyll is 8-bit
             for (unsigned k = 0; k < machInst.nsyll; k++)
                 ss << (k ? "," : "") << std::hex << std::setw(8)
                    << std::setfill('0') << machInst.syllables[k] << std::dec;

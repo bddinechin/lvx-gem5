@@ -88,11 +88,35 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 # clearing a parallel bit mid-bundle strands an IMMX pair and the remainder
 # decodes as nonsense.  That is why the control is a second gas-built bundle
 # rather than a spliced one.
+# THE IMMX CAP COMES FROM THE GENERATED HEADER, not from a literal here.  It
+# moved from 8 to 6 on 2026-12-20 when the maximum bundle was capped at 64
+# bytes, and this test had the old value baked into its own input: it generated
+# four wide-immediate ALU ops, 8 IMMX, and gas rejected its "legal" bundle.  It
+# went red at 19:55:51 that day, when the new assembler was installed, and
+# nobody ran check-iss again until the next afternoon.
+IMMXCAP=$(sed -n 's/.*LVX_MAX_BUNDLE_IMMX[^0-9]*\([0-9][0-9]*\).*/\1/p' \
+          "$gem5root/src/arch/lvx/generated/lvx_stages.h")
+[ -n "$IMMXCAP" ] || { echo "bundle-syllables   FAIL (no LVX_MAX_BUNDLE_IMMX in the generated header)"; exit 2; }
+
+# A 64-bit immediate costs two IMMX, so the cap allows IMMXCAP/2 wide ops; the
+# remaining TINY slots are filled with narrow ones, whose immediates are inline.
+# That keeps all four ALU slots occupied at any cap, so the ceiling case stays
+# the ceiling rather than merely being large.
+wide=$(( IMMXCAP / 2 ))
+narrow=$(( 4 - wide ))
+[ "$narrow" -ge 0 ] || { echo "bundle-syllables   FAIL (IMMX cap $IMMXCAP exceeds what four TINY slots can carry)"; exit 2; }
+
 gen_legal() {   # gen_legal <nloads> <out.s>
     {   printf '\t.text\n\t.globl t\nt:\n'
-        for i in 0 1 2 3; do
+        i=0
+        while [ "$i" -lt "$wide" ]; do
             printf '\taddd $r%d = $r%d, 0x11223344556677%02x\n' \
                    $((20 + i)) $((20 + i)) $((0x88 + i))
+            i=$((i + 1))
+        done
+        while [ "$i" -lt $((wide + narrow)) ]; do
+            printf '\taddd $r%d = $r%d, %d\n' $((20 + i)) $((20 + i)) $((i + 1))
+            i=$((i + 1))
         done
         [ "$1" -ge 1 ] && printf '\tld $r24 = 0[$r12]\n'
         [ "$1" -ge 2 ] && printf '\tld $r25 = 8[$r12]\n'
@@ -100,23 +124,29 @@ gen_legal() {   # gen_legal <nloads> <out.s>
     } > "$2"
 }
 
+# Four main syllables plus the IMMX they carry, plus one per load.  At the old
+# cap of 8 this is 12 and 14, which is what the literals used to say -- so this
+# reproduces the previous expectations rather than re-guessing them.
+wsmall=$(( 4 + IMMXCAP ))
+wceil=$(( 4 + IMMXCAP + 2 ))
+
 asm_words() {   # asm_words <in.s> <out.bin> -> prints the syllable count
     "$BIN/lvx-mbr-as" --march lvx-2 -o "$2.o" "$1" 2> "$2.err" || return 1
     "$BIN/lvx-mbr-objcopy" -O binary --only-section=.text "$2.o" "$2" || return 1
     echo $(( $(stat -c %s "$2") / 4 ))
 }
 
-gen_legal 0 "$work/legal12.s"
-gen_legal 2 "$work/legal14.s"
+gen_legal 0 "$work/legal$wsmall.s"
+gen_legal 2 "$work/legal$wceil.s"
 # +1 for the `ret' bundle that follows in each.
-w12=$(asm_words "$work/legal12.s" "$work/legal12.bin") || {
-    echo "bundle-syllables   FAIL (the 12-syllable legal bundle did not assemble)"; exit 2; }
-w14=$(asm_words "$work/legal14.s" "$work/legal14.bin") || {
-    echo "bundle-syllables   FAIL (the 14-syllable legal bundle did not assemble;"
+wsm=$(asm_words "$work/legal$wsmall.s" "$work/legal$wsmall.bin") || {
+    echo "bundle-syllables   FAIL (the $wsmall-syllable legal bundle did not assemble)"; exit 2; }
+wce=$(asm_words "$work/legal$wceil.s" "$work/legal$wceil.bin") || {
+    echo "bundle-syllables   FAIL (the $wceil-syllable legal bundle did not assemble;"
     echo "                         the resource table moved -- re-measure the ceiling)"
     exit 2; }
-if [ "$w12" != 13 ] || [ "$w14" != 15 ]; then
-    echo "bundle-syllables   FAIL (expected 12+1 and 14+1 syllables, got $w12 and $w14 --"
+if [ "$wsm" != $((wsmall + 1)) ] || [ "$wce" != $((wceil + 1)) ]; then
+    echo "bundle-syllables   FAIL (expected $wsmall+1 and $wceil+1 syllables, got $wsm and $wce --"
     echo "                         the resource table moved; re-read the header)"
     exit 2
 fi
@@ -124,7 +154,7 @@ fi
 # The malformed cases are spliced from the longer bundle's words, doubled so
 # there are enough.  Spliced they over-subscribe TINY and IMMX and are not
 # legal -- which is the point: the ISS must say so rather than truncate.
-cat "$work/legal14.bin" "$work/legal14.bin" > "$work/pool.bin"
+cat "$work/legal$wceil.bin" "$work/legal$wceil.bin" > "$work/pool.bin"
 
 # splice <nwords> <break-at|-> <out.c>
 #   Sets the parallel bit on every word but the last, so the words form ONE
@@ -192,7 +222,7 @@ syllables() {
 rc=0
 for n in 16 17 18 19; do splice $n - "$work/b$n.c" || exit 2; done
 # The two legal programs are the .s files themselves, compiled as-is.
-for n in 12 14; do
+for n in $wsmall $wceil; do
     { printf 'extern void t (void);\n'
       printf 'int main (void) { t (); return 0; }\n'; } > "$work/blegal$n.c"
     cp "$work/legal$n.s" "$work/blegal$n.s"
@@ -208,14 +238,14 @@ fi
 # The second half of that is the negative control: a test whose expectation
 # cannot fail is worth nothing, so the measurement has to give two different
 # answers for two bundles that differ only in length.
-for pair in "12 blegal12" "14 blegal14"; do
+for pair in "$wsmall blegal$wsmall" "$wceil blegal$wceil"; do
     set -- $pair; want=$1; name=$2
     got=$(syllables "$name")
     if [ "$got" = "$want" ]; then
-        if [ "$want" = 14 ]; then
-            echo "legal-14           PASS (one bundle of 14 syllables, the ISA ceiling)"
+        if [ "$want" = "$wceil" ]; then
+            printf 'legal-%-13s PASS (one bundle of %s syllables, the ISA ceiling)\n' "$wceil" "$wceil"
         else
-            echo "legal-12           PASS (one bundle of 12 syllables)"
+            printf 'legal-%-13s PASS (one bundle of %s syllables)\n' "$wsmall" "$wsmall"
         fi
     elif [ "$got" = panic ]; then
         echo "legal-$want           FAIL (the ISS called a gas-legal bundle malformed)"; rc=1

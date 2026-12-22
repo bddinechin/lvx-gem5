@@ -9,7 +9,7 @@
  * default-NaN, tininess-after-rounding, round-to-odd, and the RISC-V
  * out-of-range float->int saturation values). Per width W in {16,32,64}:
  *   arithmetic  fW_{add,sub,mul,mulAdd,mulnAdd,div,sqrt,rint}
- *   min/max     fW_{min,max,minNum,maxNum}
+ *   min/max     fW_{minimum,maximum,minimumNumber,maximumNumber}
  *   compare     floatcomp_W  (eight ordered/unordered predicates)
  *   classify    fW_classify  (RISC-V FCLASS)
  *   seeds       f{32,64}_fast_rec/fast_rsqrt  (RISC-V vfrec7/vfrsqrt7)
@@ -19,12 +19,13 @@
  *
  * All operators match RISC-V FP arithmetic exactly (mnemonics aside) -- any
  * divergence would be an LVX ISA spec bug. RISC-V has two min/max families and
- * so does LVX, with the plain/Num names inverted between them:
- *   LVX fW_minNum/fW_maxNum == RISC-V FMIN/FMAX  (IEEE minimumNumber/
- *       maximumNumber: return the numeric operand when one is NaN, canonical NaN
- *       only if both are, -0 < +0, invalid only on signaling NaN) == SoftFloat
- *       fW_min/fW_max.
- *   LVX fW_min/fW_max       == RISC-V FMINM/FMAXM (Zfa; IEEE minimum/maximum:
+ * so does LVX. The LVX helpers take IEEE 754-2019's names, which is NOT
+ * SoftFloat's spelling -- SoftFloat's fW_min/fW_max are minimumNumber:
+ *   LVX fW_minimumNumber/fW_maximumNumber == RISC-V FMIN/FMAX (IEEE
+ *       minimumNumber/maximumNumber: return the numeric operand when one is
+ *       NaN, canonical NaN only if both are, -0 < +0, invalid only on
+ *       signaling NaN) == SoftFloat fW_min/fW_max. Used by fminn*/fmaxn*.
+ *   LVX fW_minimum/fW_maximum == RISC-V FMINM/FMAXM (Zfa; IEEE minimum/maximum:
  *       NaN-PROPAGATING -- either operand NaN yields canonical NaN, still raising
  *       invalid on a signaling NaN).
  * fW_rint is fW_roundToInt with exact=true (RISC-V FROUNDNX: raises inexact);
@@ -179,7 +180,7 @@ FP_CMP_HELPER(64)
 // ---- Per-width operator helpers ---------------------------------------------
 // add/sub -> {value, io, ov, in};  mul/mulAdd/mulnAdd -> {value, io, ov, un, in};
 // div -> {value, io, dz, ov, un, in};  sqrt/rint -> {value, io, in};
-// min/max/minNum/maxNum -> {value, io}. Flag order verified against the generated
+// minimum/maximum/minimumNumber/maximumNumber -> {value, io}. Flag order verified against the generated
 // execute bodies for all three widths.
 #define FP_ADDSUB(W, OP)                                                        \
 Tuple_##W##_1_1_1                                                               \
@@ -255,26 +256,27 @@ Behavior_f##W##_round(void * /*self*/, uint8_t rm, uint64_t a)                 \
 }
 
 // SoftFloat fW_min/fW_max are RISC-V FMIN/FMAX (minimumNumber/maximumNumber:
-// signed-zero correct, invalid only on sNaN). LVX fW_minNum/fW_maxNum are those
-// directly; LVX fW_min/fW_max are NaN-propagating (FMINM/FMAXM), the same but
-// with the value overridden to canonical NaN when an input is NaN.
+// signed-zero correct, invalid only on sNaN). LVX fW_minimumNumber/
+// fW_maximumNumber are those directly; LVX fW_minimum/fW_maximum are
+// NaN-propagating (FMINM/FMAXM), the same but with the value overridden to
+// canonical NaN when an input is NaN.
 #define FP_MINMAX(W, UT)                                                        \
 Tuple_##W##_1                                                                   \
-Behavior_f##W##_minNum(void * /*self*/, uint64_t a, uint64_t b)                 \
+Behavior_f##W##_minimumNumber(void * /*self*/, uint64_t a, uint64_t b)          \
 {                                                                              \
     softfloat_exceptionFlags = 0;                                              \
     float##W##_t r = f##W##_min(fp##W(a), fp##W(b));                           \
     return Tuple_##W##_1{ r.v, flagIO() };                                     \
 }                                                                              \
 Tuple_##W##_1                                                                   \
-Behavior_f##W##_maxNum(void * /*self*/, uint64_t a, uint64_t b)                 \
+Behavior_f##W##_maximumNumber(void * /*self*/, uint64_t a, uint64_t b)          \
 {                                                                              \
     softfloat_exceptionFlags = 0;                                              \
     float##W##_t r = f##W##_max(fp##W(a), fp##W(b));                           \
     return Tuple_##W##_1{ r.v, flagIO() };                                     \
 }                                                                              \
 Tuple_##W##_1                                                                   \
-Behavior_f##W##_min(void * /*self*/, uint64_t a, uint64_t b)                    \
+Behavior_f##W##_minimum(void * /*self*/, uint64_t a, uint64_t b)                \
 {                                                                              \
     softfloat_exceptionFlags = 0;                                              \
     float##W##_t r = f##W##_min(fp##W(a), fp##W(b));                           \
@@ -282,7 +284,7 @@ Behavior_f##W##_min(void * /*self*/, uint64_t a, uint64_t b)                    
     return Tuple_##W##_1{ v, flagIO() };                                       \
 }                                                                              \
 Tuple_##W##_1                                                                   \
-Behavior_f##W##_max(void * /*self*/, uint64_t a, uint64_t b)                    \
+Behavior_f##W##_maximum(void * /*self*/, uint64_t a, uint64_t b)                \
 {                                                                              \
     softfloat_exceptionFlags = 0;                                              \
     float##W##_t r = f##W##_max(fp##W(a), fp##W(b));                           \

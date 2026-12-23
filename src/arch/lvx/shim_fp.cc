@@ -24,7 +24,7 @@
  *   LVX fW_minimumNumber/fW_maximumNumber == RISC-V FMIN/FMAX (IEEE
  *       minimumNumber/maximumNumber: return the numeric operand when one is
  *       NaN, canonical NaN only if both are, -0 < +0, invalid only on
- *       signaling NaN) == SoftFloat fW_min/fW_max. Used by fminn*/fmaxn*.
+ *       signaling NaN) == SoftFloat fW_min/fW_max. Used by fminn* and fmaxn*.
  *   LVX fW_minimum/fW_maximum == RISC-V FMINM/FMAXM (Zfa; IEEE minimum/maximum:
  *       NaN-PROPAGATING -- either operand NaN yields canonical NaN, still raising
  *       invalid on a signaling NaN).

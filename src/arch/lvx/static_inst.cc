@@ -679,12 +679,15 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
         // this is the point the bundle is known to run (a trapped bundle
         // re-executes and is traced again, as a fetch unit would refetch it).
         //
-        //   LVXB pc=<hex> n=<syllables> w=<syll0>,<syll1>,... s=<exu>:<idx>:<len>,...
+        //   LVXB pc=<hex> n=<syllables> w=<syll0>,<syll1>,... s=<exu>:<idx>:<len>:<opcode>,...
         //
         // w lists the bundle's syllables in memory order; each s= entry is one
         // instruction: the issue slot it was steered to (Exu, 0 BCU0 .. 9 EXT1),
-        // the index of its main syllable in w, and how many syllables it spans
-        // (main + extensions).  Redirects are implicit in the PC sequence.
+        // the index of its main syllable in w, how many syllables it spans
+        // (main + extensions), and its Opcode enum value (lvx_enums.h -- the
+        // generated SystemVerilog decoders are held to the same numbering).
+        // Redirects are implicit in the PC sequence.  The bundle's writes
+        // follow on an LVXW line when it commits (finishBundle).
         // Native bundles only -- an RV-mode word is not a bundle.
         if (debug::LvxBundle && !machInst.rv) {
             std::ostringstream ss;
@@ -697,7 +700,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
             for (unsigned k = 0; k < numSubInsts; k++)
                 ss << (k ? "," : "") << subInsts[k].exu << ':'
                    << subInsts[k].byteOffset / sizeof(uint32_t) << ':'
-                   << subInsts[k].nsyll;
+                   << subInsts[k].nsyll << ':' << subInsts[k].opcode;
             DPRINTF(LvxBundle, "%s\n", ss.str());
         }
     }
@@ -958,6 +961,7 @@ LvxStaticInst::finishBundle(ExecContext *xc, BundleExec &be) const
     // count 0 is skipped at LOOPDO setup, so the zero-count infinite loop of
     // KVX cannot arise here.
     bool loopBack = false;
+    bool lcDecremented = false;        // for the LVXW line below
     if (misc_reg::hwloop::enabled(tc->readMiscRegNoEffect(misc_reg::MLVXLOOP)) &&
         !branched &&
         fallThrough == tc->readMiscRegNoEffect(misc_reg::LE)) {
@@ -966,8 +970,10 @@ LvxStaticInst::finishBundle(ExecContext *xc, BundleExec &be) const
             next = tc->readMiscRegNoEffect(misc_reg::LS); // back to loop top
             loopBack = true;
         }
-        if (lc != 0)
+        if (lc != 0) {
             tc->setMiscReg(misc_reg::LC, lc - 1);
+            lcDecremented = true;
+        }
     }
 
     std::unique_ptr<PCStateBase> pcp(xc->pcState().clone());
@@ -985,6 +991,55 @@ LvxStaticInst::finishBundle(ExecContext *xc, BundleExec &be) const
     xc->pcState(*pcp);
 
     be.live = false;
+
+    // The bundle's writes, once it has committed -- the LvxBundle trace's
+    // second line (lvx-rtl checks them at the bundle's write-back):
+    //
+    //   LVXW pc=<hex> r=<gpr>:<value>,... c=<sfr>:<value>,... m=<addr>:<size>:<bytes>,...
+    //
+    // r lists each GPR the bundle wrote with its final value (the write log's
+    // entries, one per register); c each SFR it wrote, by SFR index, with its
+    // value now -- the hardware-loop LC decrement above included; m each memory
+    // write as address, byte count and the bytes in address order (a byte
+    // mask with gaps is split into runs).  A bundle that trapped never gets
+    // here, so it has an LVXB line and no LVXW line.
+    if (debug::LvxBundle && !machInst.rv) {
+        const BundleWriteLog &log = be.writeLog;
+        std::ostringstream ss;
+        ss << "LVXW pc=" << std::hex << base << " r=";
+        for (unsigned i = 0; i < log.count; i++)
+            ss << (i ? "," : "") << std::dec << log.entries[i].reg << ':'
+               << std::hex << std::setw(16) << std::setfill('0')
+               << log.entries[i].value;
+        ss << " c=";
+        unsigned nc = 0;
+        for (unsigned i = 0; i < log.undoCount; i++)
+            if (log.undo[i].kind == BundleWriteLog::UndoSfr)
+                ss << (nc++ ? "," : "") << std::dec << log.undo[i].index << ':'
+                   << std::hex << std::setw(16) << std::setfill('0')
+                   << tc->readMiscRegNoEffect(log.undo[i].index);
+        if (lcDecremented)
+            ss << (nc++ ? "," : "") << std::dec << (unsigned)misc_reg::LC << ':'
+               << std::hex << std::setw(16) << std::setfill('0')
+               << tc->readMiscRegNoEffect(misc_reg::LC);
+        ss << " m=";
+        unsigned nm = 0;
+        for (unsigned i = 0; i < log.storeCount; i++) {
+            const BundleWriteLog::Store &st = log.stores[i];
+            for (unsigned b = 0; b < 64; ) {
+                if (!((st.mask >> b) & 1)) { b++; continue; }
+                unsigned start = b;
+                while (b < 64 && ((st.mask >> b) & 1)) b++;
+                ss << (nm++ ? "," : "") << std::hex << (st.addr + start) << ':'
+                   << std::dec << (b - start) << ':' << std::hex;
+                for (unsigned k = start; k < b && k < 32; k++)
+                    ss << std::setw(2) << std::setfill('0') << (unsigned)st.bytes[k];
+            }
+        }
+        if (log.storeOverflow)
+            ss << (nm ? "," : "") << "...";
+        DPRINTF(LvxBundle, "%s\n", ss.str());
+    }
 
     DPRINTF(LvxDecode, "execute bundle @ %#x: %u insn(s), next=%#x\n",
             base, numSubInsts, next);

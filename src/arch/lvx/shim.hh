@@ -172,7 +172,26 @@ struct BundleWriteLog
     unsigned undoCount = 0;
     bool undoOverflow = false;   // more writes than MaxUndo: cannot be exact
 
-    void reset() { count = 0; undoCount = 0; undoOverflow = false; }
+    // The memory writes the bundle made, for the LvxBundle trace (lvx-rtl
+    // checks them at the bundle's commit): address, byte mask, the bytes as
+    // stored.  Not an undo list -- memory needs none, see above -- and small
+    // because MEMW admits one memory writer per bundle.
+    struct Store
+    {
+        uint64_t addr;
+        uint64_t mask;
+        uint8_t bytes[32];
+    };
+    static constexpr unsigned MaxStores = 4;
+    Store stores[MaxStores];
+    unsigned storeCount = 0;
+    bool storeOverflow = false;
+
+    void reset()
+    {
+        count = 0; undoCount = 0; undoOverflow = false;
+        storeCount = 0; storeOverflow = false;
+    }
 };
 
 // How the memory helpers behave on this pass over a syllable's execute phase.

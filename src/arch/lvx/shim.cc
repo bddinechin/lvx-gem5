@@ -1404,6 +1404,20 @@ Behavior_MEM_store(void *self, uint64_t addr, int256_t byteMask,
     // is the acknowledgement.
     if (ctx->memPhase == MemComplete)
         return;
+
+    // Record the write for the bundle trace (once: the issuing pass, or the
+    // functional one), before it is performed.
+    if (ctx->writeLog) {
+        BundleWriteLog *log = ctx->writeLog;
+        if (log->storeCount < BundleWriteLog::MaxStores) {
+            BundleWriteLog::Store &s = log->stores[log->storeCount++];
+            s.addr = address;
+            s.mask = mask;
+            std::memcpy(s.bytes, value.bytes, sizeof s.bytes);
+        } else {
+            log->storeOverflow = true;
+        }
+    }
     if (ctx->memPhase == MemIssue) {
         std::vector<bool> byteEnable;
         unsigned size = lvxRequestShape(mask, byteEnable);

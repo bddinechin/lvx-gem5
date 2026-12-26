@@ -85,13 +85,32 @@ main(void)
         csrrw(fflags, 0);
     }
 
-    /* 5: the read-only machine ID CSRs, all defined to read zero here. */
+    /* 5: the read-only machine identity CSRs.
+     *
+     * Four of them report nothing: LVX claims no vendor, architecture or
+     * implementation, and is single-hart, so mvendorid/marchid/mimpid/mhartid
+     * read zero.  They are `constant' BitAliases with no backing register --
+     * which is why looking for them in Register.table or lvx_csrs.h finds
+     * nothing and proves nothing.
+     *
+     * misa is NOT zero and this test used to say it was.  It read zero until
+     * lvx-mds 63c7407 gave it the real ISA string, and the stale assertion
+     * then failed as `exited 5' -- diagnosed once as the four ID CSRs being
+     * absent, which they are not.  Asserting the actual value is the better
+     * test anyway: it pins the advertised extension set, so dropping one from
+     * the description fails here rather than silently narrowing what the ISS
+     * claims to be.
+     *
+     * 0x8000000000901129 is MXL=2 (RV64) in bits 63:62, plus A (bit 0),
+     * D (3), F (5), I (8), M (12), U (20) and X (23) -- the RV64G the
+     * personality implements, U for user mode, X for the LVX non-standard
+     * extensions. */
     {
         if (csrr(mvendorid) != 0) return 5;
         if (csrr(marchid) != 0) return 5;
         if (csrr(mimpid) != 0) return 5;
         if (csrr(mhartid) != 0) return 5;
-        if (csrr(misa) != 0) return 5;
+        if (csrr(misa) != 0x8000000000901129UL) return 5;
     }
 
     /* 6: the machine trap CSRs, which are 64-bit views of SPC/EV/EA/SR. */

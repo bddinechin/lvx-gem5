@@ -16,6 +16,11 @@
  *
  * One check per group, each returning its own number; 0 means all passed.
  */
+/* Generated from the description and delivered by `make refresh'.  Pure
+ * preprocessor, so it is safe to include from a freestanding RISC-V compile --
+ * and it is the ISA's own statement of what these CSRs read. */
+#include "../../../src/arch/lvx/generated/lvx_csrs.h"
+
 typedef unsigned long u64;
 
 long rv_write(int fd, const void *buf, unsigned long n);
@@ -101,16 +106,25 @@ main(void)
      * the description fails here rather than silently narrowing what the ISS
      * claims to be.
      *
-     * 0x8000000000901129 is MXL=2 (RV64) in bits 63:62, plus A (bit 0),
-     * D (3), F (5), I (8), M (12), U (20) and X (23) -- the RV64G the
-     * personality implements, U for user mode, X for the LVX non-standard
-     * extensions. */
+     * THE EXPECTED VALUES COME FROM THE DESCRIPTION, not from literals here.
+     * An earlier fix wrote misa's value out as 0x8000000000901129UL, which is
+     * the same duplication that had the IMMX cap wrong in four places at once
+     * -- and a copy of a description number is exactly what had just been
+     * wrong for two months.  lvx_csrs.h is generated from the BitAlias
+     * constants and delivered by `make refresh', so these assert what the ISA
+     * says rather than what someone remembered it saying.  Change misa in
+     * BitAlias.yml and this test keeps passing; drop an extension and the ISS
+     * stops matching its own description, which is the failure worth having.
+     *
+     * For the record, the value this currently resolves to is MXL=2 (RV64) in
+     * bits 63:62 plus A (bit 0), D (3), F (5), I (8), M (12), U (20) and
+     * X (23). */
     {
-        if (csrr(mvendorid) != 0) return 5;
-        if (csrr(marchid) != 0) return 5;
-        if (csrr(mimpid) != 0) return 5;
-        if (csrr(mhartid) != 0) return 5;
-        if (csrr(misa) != 0x8000000000901129UL) return 5;
+        if (csrr(mvendorid) != LVX_CSRCONST_MVENDORID) return 5;
+        if (csrr(marchid) != LVX_CSRCONST_MARCHID) return 5;
+        if (csrr(mimpid) != LVX_CSRCONST_MIMPID) return 5;
+        if (csrr(mhartid) != LVX_CSRCONST_MHARTID) return 5;
+        if (csrr(misa) != LVX_CSRCONST_MISA) return 5;
     }
 
     /* 6: the machine trap CSRs, which are 64-bit views of SPC/EV/EA/SR. */

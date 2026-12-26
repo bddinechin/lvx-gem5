@@ -42,8 +42,23 @@ ELFS  = $(TESTS:%=%.elf)
 
 all: $(ELFS)
 
-%.elf: %.c start.S
+# THE GENERATED HEADER IS A PREREQUISITE, not just an include.  rv64csr.c reads
+# the CSR constants out of lvx_csrs.h, which `make refresh' delivers from the
+# description -- so without this dependency a change to the description leaves
+# a stale .elf that still carries the old value, and the test passes against a
+# number the ISA no longer states.  Found by mutating the header and watching
+# the gate stay green, which is the whole reason to mutate rather than assume.
+#
+# A missing header is a hard error rather than a skipped dependency: if the
+# consumer tree has not been refreshed, these tests cannot be built correctly
+# and should say so instead of building something that compiles.
+GENERATED := $(CURDIR)/../../../src/arch/lvx/generated/lvx_csrs.h
+
+%.elf: %.c start.S $(GENERATED)
 	$(CC) $(CFLAGS) $(LDFLAGS) start.S $< -o $@
+
+$(GENERATED):
+	@echo "$@ is missing: run 'make refresh' from lvx-csw/ first" >&2; exit 1
 
 # fp.c is the exception to -fno-builtin: there the whole point is that
 # __builtin_sqrt and friends become INSTRUCTIONS, and -fno-builtin turns them

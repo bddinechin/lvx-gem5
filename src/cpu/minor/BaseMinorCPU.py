@@ -488,6 +488,25 @@ class BaseMinorCPU(BaseCPU):
         " used: a long fixed load latency no longer holds every younger"
         " instruction at commit.  0 keeps the FU end as the issue point.",
     )
+    executeMaxRetiredMemRefs = Param.Unsigned(
+        0,
+        "Retire up to this many SENT but unanswered memory references from"
+        " the in-flight queue so that commit can continue past them, instead"
+        " of holding every younger instruction until the response arrives."
+        " Their destination registers stay marked in the scoreboard until the"
+        " data is written, so a dependent still waits exactly as long; what"
+        " stops waiting is everything that does NOT depend on them. This is"
+        " what an in-order machine with non-blocking loads does -- a load is"
+        " interlocked at its CONSUMER -- and without it a load whose result"
+        " nothing reads still stalls the pipeline for its whole latency, and"
+        " only one bundle's accesses can ever be in flight at a time."
+        " REQUIRES executeMemRefsAssumeFixedLatency = False: with a fixed"
+        " assumed latency the scoreboard releases a consumer after that many"
+        " cycles whether or not the data has arrived, which with retirement"
+        " would read a stale register. 0 disables retirement. An ISA that"
+        " keeps per-macro-op execution state must be able to hold this many"
+        " such states plus one (LVX: ISA::NumBundleExec).",
+    )
     executeBundleMemoryIssue = Param.Bool(
         False,
         "Once the head of the in-flight queue is a micro-op of a macro-op"

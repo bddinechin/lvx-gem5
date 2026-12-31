@@ -160,6 +160,21 @@ class Scoreboard : public Named
      *  must match mark_unpredictable for the same inst. */
     void clearInstDests(MinorDynInstPtr inst, bool clear_unpredictable);
 
+    /** Make inst's destinations unpredictable after the fact: no consumer may
+     *  issue until they are written, whatever cycle markupInstDests promised.
+     *  For a memory reference retired ahead of its response
+     *  (executeMaxRetiredMemRefs) under a FIXED assumed latency, whose
+     *  promise has turned out to be optimistic.  Balanced by the
+     *  clear_unpredictable arm of clearInstDests. */
+    void markUnpredictableDests(MinorDynInstPtr inst);
+
+    /** Does inst read any register that writer is going to write?  Asked
+     *  before retiring writer ahead of its response: an instruction that has
+     *  ALREADY issued is past the scoreboard, so making the destination
+     *  unpredictable would not hold it. */
+    bool instReadsDestsOf(MinorDynInstPtr inst, MinorDynInstPtr writer,
+        ThreadContext *thread_context);
+
     /** Returns the exec sequence number of the most recent inst on
      *  which the given inst depends.  Useful for determining which
      *  inst must actually be committed before a dependent inst

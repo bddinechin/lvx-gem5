@@ -79,6 +79,7 @@ Execute::Execute(const std::string &name_, MinorCPU &cpu_,
       setTraceTimeOnIssue(params.executeSetTraceTimeOnIssue),
       allowEarlyMemIssue(params.executeAllowEarlyMemoryIssue),
       bundleMemIssue(params.executeBundleMemoryIssue),
+      maxRetiredMemRefs(params.executeMaxRetiredMemRefs),
       memRefAddressLat(params.executeMemRefAddressLat),
       oneMacroopPerCycle(params.executeOneMacroopPerCycle),
       memRefsAssumeFixedLatency(params.executeMemRefsAssumeFixedLatency),
@@ -404,7 +405,8 @@ Execute::updateBranchData(
 
 void
 Execute::handleMemResponse(MinorDynInstPtr inst,
-    LSQ::LSQRequestPtr response, BranchData &branch, Fault &fault)
+    LSQ::LSQRequestPtr response, BranchData &branch, Fault &fault,
+    bool generate_branch)
 {
     ThreadID thread_id = inst->id.threadId;
     ThreadContext *thread = cpu.getContext(thread_id);
@@ -488,7 +490,8 @@ Execute::handleMemResponse(MinorDynInstPtr inst,
     }
 
     /* Generate output to account for branches */
-    tryToBranch(inst, fault, branch);
+    if (generate_branch)
+        tryToBranch(inst, fault, branch);
 }
 
 bool
@@ -1670,6 +1673,16 @@ Execute::commit(ThreadID thread_id, bool only_commit_microops, bool discard,
     {
         issueBundleMemSiblings(thread_id);
     }
+
+    /* ... and if the head it stopped at is a load whose response has simply
+     *  not arrived, commit need not sit behind it at all: nothing that
+     *  depends on it can issue anyway (its destination stays marked), and
+     *  everything that does not depend on it is being held for no reason. */
+    if (!only_commit_microops && !discard && fault == NoFault &&
+        !branch.isStreamChange())
+    {
+        retireSentMemRefs(thread_id, branch);
+    }
 }
 
 bool
@@ -1789,6 +1802,230 @@ Execute::issueBundleMemSiblings(ThreadID thread_id)
 }
 
 bool
+Execute::canRetireMemRef(const MinorDynInstPtr &inst, ThreadID thread_id)
+{
+    ExecuteThreadInfo &ex_info = executeInfo[thread_id];
+
+    if (maxRetiredMemRefs == 0 ||
+        ex_info.retiredMemInsts.size() >= maxRetiredMemRefs)
+    {
+        return false;
+    }
+
+    if (inst->isBubble() || inst->isFault() || !inst->isInst())
+        return false;
+
+    /* Only something already sent: retirement is about not waiting for a
+     *  response, not about issuing one early. */
+    if (!inst->isMemRef() || !inst->inLSQ)
+        return false;
+
+    /* Being discarded, or answered already -- the in-order path deals with
+     *  both, and in the second case costs nothing anyway. */
+    if (inst->id.streamSeqNum != ex_info.streamSeqNum)
+        return false;
+    if (lsq.findResponse(inst))
+        return false;
+
+    /* A fault has to be reported where it is still precise. */
+    if (inst->translationFault != NoFault)
+        return false;
+
+    /* Loads only.  A store's response is what moves it to the store buffer,
+     *  an atomic writes as well as reads, and a barrier exists precisely to
+     *  hold the queue up. */
+    StaticInstPtr si = inst->staticInst;
+    if (!si->isLoad() || si->isStore() || si->isAtomic() ||
+        si->isFullMemBarrier())
+    {
+        return false;
+    }
+
+    /* The last micro-op of a macro-op is where it decides what executes next
+     *  (for LVX, LvxStaticInst::finishBundle writes the next PC), so that
+     *  decision has to be made in program order.  An earlier micro-op may go
+     *  regardless -- the rest of the macro-op still commits in order behind
+     *  it -- and the last one may go when the ISA can settle the end NOW,
+     *  which retireSentMemRefs then asks it to do.  Without that this is the
+     *  restriction that matters: on a VLIW whose bundle holds nothing but
+     *  loads, the LAST micro-op is a load, so refusing it leaves every bundle
+     *  still stalled on its final access. */
+    if (inst->isLastOpInInst() && !si->canFinishMacroopEarly())
+        return false;
+
+    /* Anything already issued is past the scoreboard, so marking the
+     *  destination unpredictable at retirement would not hold it: under a
+     *  FIXED assumed latency such a consumer may have issued on the promise
+     *  that the data would be ready at the ISA's stated cycle, and would then
+     *  commit and read a stale register.  So while that promise is being made,
+     *  decline to retire anything an in-flight instruction reads.
+     *
+     *  This is a real cost, not a formality: in a software-pipelined kernel
+     *  the consumer of a load is usually in flight already, and the scan then
+     *  declines roughly half the retirements (measured on s452: 2515 declined
+     *  against 2793 taken), which is most of what retirement was for.
+     *
+     *  With executeMemRefsAssumeFixedLatency = False no such promise is made
+     *  -- markupInstDests marks a memory destination UNPREDICTABLE at issue,
+     *  so no consumer can have issued at all -- and the scan is then provably
+     *  unnecessary.  That is the configuration retirement is meant for; the
+     *  scan is what keeps it merely conservative rather than wrong under the
+     *  other one. */
+    if (memRefsAssumeFixedLatency) {
+        ThreadContext *thread_context = cpu.getContext(thread_id);
+        auto &in_flight = *ex_info.inFlightInsts;  /* Queue::at is not const */
+
+        for (unsigned int i = 0; i < in_flight.occupiedSpace(); i++) {
+            MinorDynInstPtr other = in_flight.at(i).inst;
+
+            if (other == inst || other->isBubble() || !other->isInst())
+                continue;
+
+            if (scoreboard[thread_id].instReadsDestsOf(other, inst,
+                    thread_context))
+            {
+                DPRINTF(MinorExecute, "Not retiring %s: in-flight %s reads"
+                    " its destination\n", *inst, *other);
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+void
+Execute::retireSentMemRefs(ThreadID thread_id, BranchData &branch)
+{
+    ExecuteThreadInfo &ex_info = executeInfo[thread_id];
+    auto &in_flight = *ex_info.inFlightInsts;
+
+    while (!in_flight.empty()) {
+        MinorDynInstPtr inst = in_flight.front().inst;
+
+        if (!canRetireMemRef(inst, thread_id))
+            break;
+
+        DPRINTF(MinorExecute, "Retiring sent mem ref ahead of its response:"
+            " %s\n", *inst);
+
+        /* If this ends its macro-op, the macro-op's end has to be settled
+         *  before anything younger commits and sets its own next PC.
+         *  canRetireMemRef has already asked whether that is possible. */
+        bool ends_macroop = inst->isLastOpInInst();
+
+        {
+            ExecContext context(cpu, *cpu.threads[thread_id], *this, inst);
+
+            /* Whatever per-macro-op state this access's completion will need
+             *  has to outlive the macro-op's commit now. */
+            inst->staticInst->retainMacroopState(&context);
+
+            /* If this ends its macro-op, the end has to be settled before
+             *  anything younger commits and sets its own next PC.
+             *  canRetireMemRef has already asked whether that is possible. */
+            if (ends_macroop) {
+                inst->staticInst->finishMacroopEarly(&context);
+                ex_info.lastCommitWasEndOfMacroop = true;
+            }
+        }
+
+        /* Before it leaves: no consumer may now issue until the data is
+         *  actually written.  markupInstDests promised the ISA's fixed
+         *  latency at issue (executeMemRefsAssumeFixedLatency), and that
+         *  promise has just turned out to be optimistic, so withdraw it.
+         *  Balanced by the clearInstDests in completeRetiredMemRefs. */
+        scoreboard[thread_id].markUnpredictableDests(inst);
+
+        ex_info.lastPredictionSeqNum = inst->id.predictionSeqNum;
+        in_flight.pop();
+        ex_info.retiredMemInsts.push_back(inst);
+
+        /* Deliberately NOT clearInstDests here.  The destination is written
+         *  when the response arrives, so it must stay marked until then --
+         *  that is what keeps a dependent waiting the real latency while
+         *  everything independent goes on.  completeRetiredMemRefs clears it.
+         */
+
+        /* It has definitely left the FUs. */
+        if (!ex_info.inFUMemInsts->empty() &&
+            ex_info.inFUMemInsts->front().inst == inst)
+        {
+            ex_info.inFUMemInsts->pop();
+        }
+
+        /* Settle where execution goes after this instruction HERE, while it
+         *  is still the oldest thing in the machine.  tryToBranch advances
+         *  the thread PC as well as emitting any redirect, so leaving it to
+         *  the response would act on a PC that younger bundles have already
+         *  moved past -- which is what the panic in completeRetiredMemRefs
+         *  caught.  Only for the micro-op that ends a macro-op; the others
+         *  leave the PC where it is. */
+        if (ends_macroop) {
+            tryToBranch(inst, NoFault, branch);
+
+            /* A redirect squashes everything younger, so stop retiring. */
+            if (branch.isStreamChange())
+                break;
+        }
+    }
+}
+
+void
+Execute::completeRetiredMemRefs(ThreadID thread_id, BranchData &branch)
+{
+    ExecuteThreadInfo &ex_info = executeInfo[thread_id];
+
+    /* In order: the LSQ answers in the order it was given the requests, and
+     *  these were retired in that same order. */
+    while (!ex_info.retiredMemInsts.empty()) {
+        MinorDynInstPtr inst = ex_info.retiredMemInsts.front();
+        LSQ::LSQRequestPtr response = lsq.findResponse(inst);
+
+        if (!response)
+            break;
+
+        Fault fault = NoFault;
+        BranchData no_branch;
+
+        DPRINTF(MinorExecute, "Completing retired mem ref: %s\n", *inst);
+
+        /* Pops the response itself.  No branch: this macro-op's end was
+         *  settled at retirement (retireSentMemRefs). */
+        handleMemResponse(inst, response, no_branch, fault, false);
+
+        /* Neither can be made precise once younger instructions have
+         *  committed, so they are a panic rather than a wrong answer.
+         *  canRetireMemRef is what has to keep them unreachable: plain loads
+         *  only, translation already clean, and never a macro-op's last
+         *  micro-op. */
+        panic_if(!no_branch.isBubble(),
+            "%s: retired mem ref %s raised a branch at completion",
+            name(), *inst);
+        panic_if(fault != NoFault,
+            "%s: retired mem ref %s faulted at completion (%s); younger"
+            " instructions have already committed",
+            name(), *inst, fault->name());
+
+        /* The state its completion needed may go now. */
+        {
+            ExecContext context(cpu, *cpu.threads[thread_id], *this, inst);
+
+            inst->staticInst->releaseMacroopState(&context);
+        }
+
+        /* Now the data is written, so dependents may issue. */
+        scoreboard[thread_id].clearInstDests(inst, inst->isMemRef());
+
+        ex_info.retiredMemInsts.pop_front();
+        doInstCommitAccounting(inst);
+    }
+
+    /* `branch' is untouched: a load does not redirect. */
+    (void)branch;
+}
+
+bool
 Execute::isInbetweenInsts(ThreadID thread_id) const
 {
     return executeInfo[thread_id].lastCommitWasEndOfMacroop &&
@@ -1808,6 +2045,15 @@ Execute::evaluate()
     /* Do all the cycle-wise activities for dcachePort here to potentially
      *  free up input spaces in the LSQ's requests queue */
     lsq.step();
+
+    /* Write back any retired load whose response has come in, before commit
+     *  runs this cycle: it may be what a stalled instruction is waiting for. */
+    for (ThreadID tid = 0; tid < cpu.numThreads; tid++) {
+        if (!executeInfo[tid].retiredMemInsts.empty()) {
+            BranchData discard_branch;
+            completeRetiredMemRefs(tid, discard_branch);
+        }
+    }
 
     /* Check interrupts first.  Will halt commit if interrupt found */
     bool interrupted = false;

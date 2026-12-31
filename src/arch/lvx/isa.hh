@@ -16,6 +16,7 @@
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/regs/misc.hh"
 #include "arch/lvx/shim.hh"
+#include "base/logging.hh"
 #include "base/types.hh"
 #include "cpu/reg_class.hh"
 
@@ -34,11 +35,29 @@ class ISA : public BaseISA
   protected:
     std::vector<RegVal> miscRegFile;
 
-    // The bundle currently executing on this thread: the operand snapshot its
-    // syllables share, plus the predication and write-log state that make a
-    // bundle parallel rather than a short sequence. See BundleExec (shim.hh)
-    // for why it is here and not on the StaticInst.
-    BundleExec _bundleExec;
+    // The bundles with execution state alive on this thread: the operand
+    // snapshot a bundle's syllables share, plus the predication and write-log
+    // state that make a bundle parallel rather than a short sequence. See
+    // BundleExec (shim.hh) for why it is here and not on the StaticInst.
+    //
+    // More than one is needed only because a memory access can outlive its
+    // bundle's commit.  completeMicro re-runs the opcode's behaviour against
+    // the context initiateMicro took -- it deliberately does NOT call
+    // prepareMicro again, which would read registers younger syllables have
+    // since written -- so a bundle that retires with an access still in flight
+    // (MinorCPU's executeMemRefsRetireOnSend) has to keep its context until
+    // the response lands.  Without that retirement exactly one slot is ever in
+    // use and this is the single BundleExec it replaces.
+    //
+    // Sized to the LSQ's transfers queue: that bounds how many accesses can be
+    // outstanding, so it bounds how many bundles can be waiting for one.
+    static constexpr unsigned NumBundleExec = 32;
+    BundleExec _bundleExec[NumBundleExec];
+    // Slots holding a bundle whose accesses have not all completed, oldest
+    // first, and the slot the currently executing bundle owns.
+    unsigned _bundleOrder[NumBundleExec] = {};
+    unsigned _bundleInUse = 0;
+    unsigned _bundleCur = 0;
 
     // The eight Sdtrig triggers.  tselect selects one and tdata1/tdata2 are
     // windows onto it (misc_reg::trigger); the shim's readSfr/writeSfr do the
@@ -128,7 +147,79 @@ class ISA : public BaseISA
     // this was split from the guest path.
     PendingWatch &pendingWatch() { return _pendingWatch; }
 
-    BundleExec &bundleExec() { return _bundleExec; }
+    // The executing bundle's context.  Everything but completeMicro wants
+    // this one.
+    BundleExec &bundleExec() { return _bundleExec[_bundleCur]; }
+
+    // Take a slot for a bundle that is starting.  Reuses the current one in
+    // the common case -- nothing outstanding, so nothing to preserve -- which
+    // is why a configuration without retirement never touches a second slot.
+    BundleExec &beginBundleExec()
+    {
+        if (!_bundleExec[_bundleCur].retained) {
+            _bundleExec[_bundleCur].live = false;
+            return _bundleExec[_bundleCur];
+        }
+        // The current slot has an access in flight, so it has to be kept.
+        // Record it as outstanding and take a free one.
+        _bundleOrder[_bundleInUse++] = _bundleCur;
+        for (unsigned i = 0; i < NumBundleExec; i++) {
+            if (!_bundleExec[i].retained && i != _bundleCur) {
+                _bundleCur = i;
+                _bundleExec[i].live = false;
+                return _bundleExec[i];
+            }
+        }
+        // Cannot happen: Execute only retires an access while
+        // bundleExecSpare() says a slot is free, and the pool is as deep as
+        // the transfers queue.  A panic rather than a wrong answer, like the
+        // be.live check in prepareMicro.
+        panic("LVX: no free bundle-execution slot (%u in use)", _bundleInUse);
+    }
+
+    // May a bundle retire with an access still in flight?  Execute asks before
+    // retiring one, so exhaustion costs memory-level parallelism rather than
+    // correctness.
+    bool bundleExecSpare() const
+    {
+        unsigned used = _bundleInUse + 1;   // the current slot
+        return used < NumBundleExec;
+    }
+
+    // The context whose access completes next.  Responses are delivered in the
+    // order the LSQ was given them, so that is the oldest slot still waiting;
+    // when nothing has been retired this is the executing bundle itself.
+    BundleExec &completingBundleExec()
+    {
+        if (_bundleInUse)
+            return _bundleExec[_bundleOrder[0]];
+        return _bundleExec[_bundleCur];
+    }
+
+    // One of that context's accesses has completed.  Releases the slot once
+    // the bundle has none left and is no longer executing; a retired bundle
+    // cannot be squashed -- retirement happens AT commit -- so completion is
+    // the only way out and a slot cannot leak.
+    // One of the executing bundle's accesses has been retired ahead of its
+    // response: its snapshot must survive until that access completes.
+    void retainBundleExec() { _bundleExec[_bundleCur].retained++; }
+
+    // That access has completed.  Releases the slot once the bundle has none
+    // retained and is no longer executing.  A retired access cannot be
+    // squashed -- retirement happens AT commit -- so completion is the only
+    // way out and a retained slot cannot leak.
+    void releaseBundleExec(BundleExec &be)
+    {
+        panic_if(!be.retained, "LVX: releasing a bundle with nothing retained "
+                               "(pc %#x)", be.base);
+        if (--be.retained == 0 && _bundleInUse &&
+            &be == &_bundleExec[_bundleOrder[0]])
+        {
+            for (unsigned i = 1; i < _bundleInUse; i++)
+                _bundleOrder[i - 1] = _bundleOrder[i];
+            _bundleInUse--;
+        }
+    }
     using Params = LvxISAParams;
 
     ISA(const Params &p);

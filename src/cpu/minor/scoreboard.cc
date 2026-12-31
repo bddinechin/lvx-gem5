@@ -211,6 +211,63 @@ Scoreboard::clearInstDests(MinorDynInstPtr inst, bool clear_unpredictable)
     }
 }
 
+void
+Scoreboard::markUnpredictableDests(MinorDynInstPtr inst)
+{
+    if (inst->isFault())
+        return;
+
+    unsigned int num_dests = inst->staticInst->numDestRegs();
+
+    for (unsigned int dest_index = 0; dest_index < num_dests; dest_index++) {
+        /* flatDestRegIdx was filled by markupInstDests when this issued; an
+         *  untracked destination was left as an invalid RegId there. */
+        const RegId &reg = inst->flatDestRegIdx[dest_index];
+        Index index;
+
+        if (findIndex(reg, index)) {
+            numUnpredictableResults[index]++;
+
+            DPRINTF(MinorScoreboard, "Marking unpredictable inst: %s"
+                " regIndex: %d\n", *inst, index);
+        }
+    }
+}
+
+bool
+Scoreboard::instReadsDestsOf(MinorDynInstPtr inst,
+    MinorDynInstPtr writer, ThreadContext *thread_context)
+{
+    if (inst->isFault() || writer->isFault())
+        return false;
+
+    unsigned int num_srcs = inst->staticInst->numSrcRegs();
+    unsigned int num_dests = writer->staticInst->numDestRegs();
+    auto *isa = thread_context->getIsaPtr();
+
+    /* Compared as scoreboard indices, which is how every other member here
+     *  identifies a register: markupInstDests leaves an untracked
+     *  destination as a default RegId, and findIndex is what says whether a
+     *  register is tracked at all. */
+    for (unsigned int dest_index = 0; dest_index < num_dests; dest_index++) {
+        Index dest_slot;
+
+        if (!findIndex(writer->flatDestRegIdx[dest_index], dest_slot))
+            continue;
+
+        for (unsigned int src_index = 0; src_index < num_srcs; src_index++) {
+            const RegId src =
+                inst->staticInst->srcRegIdx(src_index).flatten(*isa);
+            Index src_slot;
+
+            if (findIndex(src, src_slot) && src_slot == dest_slot)
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool
 Scoreboard::canInstIssue(MinorDynInstPtr inst,
     const std::vector<Cycles> *src_reg_relative_latencies,

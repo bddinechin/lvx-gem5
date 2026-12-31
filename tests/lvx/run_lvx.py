@@ -91,7 +91,18 @@ class _L1(Cache):
     data_latency = 1
     response_latency = 1
     mshrs = 4
-    tgts_per_mshr = 8
+    # 16 and not gem5's inherited 8: a 64-byte line holds EIGHT doubles and the
+    # core issues two accesses a cycle, so eight references to one line in
+    # flight is reached by any loop that walks an array -- at which point the
+    # MSHR's target list is full and the cache blocks every other access,
+    # including the first touch of the NEXT line.  On
+    # tests/lvx/diff/issue_period_stream.s that was 130.7 blocked cycles a
+    # trip out of 136.7, holding concurrent fills at 1.00 and serialising two
+    # fills that have nothing to do with each other.  At 16 the blocking
+    # disappears, the trip costs 44.3 and 3.26 fills overlap.  Invisible until
+    # executeMaxRetiredMemRefs stopped commit from blocking first, which is
+    # why raising this on its own changed nothing when it was tried.
+    tgts_per_mshr = 16
     # Honour Request::NO_ALLOCATE, which the shim sets on a `.u'/`.us' load:
     # the line is not installed here, but one already here is still read. Only
     # this level honours it -- the L2 below must not, or the access would fall

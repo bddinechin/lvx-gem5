@@ -23,21 +23,36 @@
 #      advancing 128 bytes a trip, so every trip takes two COLD fills and
 #      nothing is reused.  NOTHING CONSUMES THE LOADED VALUES.
 #
-# (3) is the one that fails today, and it fails by 16x: 146.9 cycles a trip
-# against 9 bundles, with 0.92 concurrent fills -- fewer than one in flight.
-# Two causes, both artefacts:
+# (3) was 146.9 cycles a trip against 9 bundles -- 16x -- with 0.92 concurrent
+# fills, fewer than one in flight, from two artefacts:
 #
-#   - in-order commit waits for a load's response even when no instruction
-#     depends on the result, so a dead load stalls the machine for a full fill;
-#   - executeBundleMemoryIssue sends, behind a stalled head, only the memory
-#     micro-ops of the SAME macro-op (execute.hh), so the two fills of one trip
-#     serialise instead of overlapping.
+#   - in-order commit waited for a load's response even when no instruction
+#     depended on the result, so a dead load stalled the machine for a full
+#     fill.  Fixed by executeMaxRetiredMemRefs: a sent load leaves the
+#     in-flight queue and its destination stays marked in the scoreboard, so
+#     dependents wait and nothing else does.
+#   - the D-cache then blocked on its MSHR target list instead: a 64-byte line
+#     holds EIGHT doubles and tgts_per_mshr was 8, so the ninth reference --
+#     the first touch of the NEXT line -- blocked the whole cache.  130.7 of
+#     those 136.7 cycles.  run_lvx.py now sets 16.  This was invisible until
+#     commit stopped blocking first, which is why raising it alone once
+#     changed nothing.
 #
-# The floor a real in-order VLIW with non-blocking loads would reach here is
-# DDR3's 12.8 B/cycle over 128 bytes, i.e. about 10 cycles a trip; one fill
-# latency (~70) is the weaker target that says the fills at least overlap.
-# This check asserts (1) and (2) and REPORTS (3) until that is fixed, so the
-# two that pass cannot regress unnoticed while the third is outstanding.
+# Together: 146.9 -> 44.3 cycles a trip, concurrent fills 0.92 -> 3.26.
+#
+# STILL SHORT of II, and knowingly.  The floor a real in-order VLIW with
+# non-blocking loads reaches here is DDR3's 12.8 B/cycle over 128 bytes, about
+# 10 cycles a trip.  What holds it at 44 is that a load whose CONSUMER is
+# already in flight is still not retired: executeMemRefsAssumeFixedLatency
+# promises the data at the ISA's stated cycle, so such a consumer may have
+# issued on that promise and would read a stale register.  On real pipelined
+# code that is most of the benefit -- s452 declines 2515 retirements against
+# 2793 taken and barely moves (21.82 -> 21.67 cycles an iteration).  Lifting it
+# needs the fixed-latency promise withdrawn, which collides with the
+# executeMemRefAddressLat guard in execute.cc and is a further modelling step.
+#
+# So this asserts (1) and (2) and REPORTS (3): the two that pass cannot
+# regress unnoticed, and the third records how far the remaining gap is.
 #
 # Env: LVX_TOOLCHAIN_BIN  GEM5
 set -u
@@ -86,7 +101,8 @@ assert_period "resident, 16 bundles x 1 load" issue_period.s 16 --defsym NOPAIR=
 
 got=$(period issue_period_stream.s)
 echo "note streaming, 9 bundles x (2 loads + addd): $got cycles/trip (schedule 9)"
-echo "     a dead load should not stall commit and two fills should overlap;"
-echo "     ~147 is the artefact, ~70 is fills overlapping, ~10 is bandwidth."
+echo "     147 was the original artefact, 44.3 is where it stands, ~10 is the"
+echo "     DDR3 bandwidth floor.  The rest needs the fixed-latency promise"
+echo "     withdrawn so a load with an in-flight consumer can retire too."
 
 exit $rc

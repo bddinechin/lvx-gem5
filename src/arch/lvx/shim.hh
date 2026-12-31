@@ -345,6 +345,27 @@ struct BundleExec
     Addr base = 0;
     unsigned n = 0;
     bool live = false;
+
+    // How many of this bundle's memory accesses were RETIRED ahead of their
+    // response, and so still have to be completed against this snapshot after
+    // the bundle itself has committed.  Not "accesses in flight": an access
+    // the CPU waits for at commit needs nothing preserved, because nothing
+    // younger can have started.
+    //
+    // Moved only by the CPU, at retirement and at completion -- the two points
+    // it accounts for exactly.  Counting it in initiateMicro instead looks
+    // equivalent and is not: an access can fail to reach completeMicro at all
+    // (a behaviour fault, or a translation fault Minor reports itself), and
+    // the slot then leaks, after which completingBundleExec answers with a
+    // bundle that has gone.  That cost a silently-lost store watchpoint.
+    unsigned retained = 0;
+
+    // finishBundle has already run for this bundle.  It normally runs with the
+    // last micro-op, but a bundle whose last micro-op is a retiring memory
+    // access has to settle its next PC before younger bundles set theirs, so
+    // the CPU asks for it early (finishMacroopEarly) and completion must not
+    // repeat it.
+    bool finished = false;
 };
 
 // Run one behavior phase (fetch/execute/commit) of `opcode` against `ctx`.

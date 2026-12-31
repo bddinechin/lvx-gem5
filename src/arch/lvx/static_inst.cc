@@ -644,12 +644,18 @@ bool
 LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
 {
     ThreadContext *tc = xc->tcBase();
-    BundleExec &be = static_cast<ISA *>(tc->getIsaPtr())->bundleExec();
+    ISA *isa = static_cast<ISA *>(tc->getIsaPtr());
     const Addr base = xc->pcState().instAddr();
 
     // Decoded without complaint, because the decoder cannot know whether
     // these bytes will run; they are about to.
     panic_if(!malformed.empty(), "LVX bundle at %#x: %s", base, malformed);
+
+    // The head micro-op is what takes a slot; the rest of the bundle runs
+    // against the one it took.  Taking this reference before deciding that
+    // would hand a starting bundle its PREDECESSOR's context, which is the
+    // one failure mode the be.live check below exists to catch.
+    BundleExec &be = (mi == 0) ? isa->beginBundleExec() : isa->bundleExec();
 
     if (mi == 0) {
         const Addr fallThrough = base + bundleBytes;
@@ -671,6 +677,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
         be.base = base;
         be.n = numSubInsts;
         be.live = true;
+        be.finished = false;
         for (unsigned k = 0; k < numSubInsts; k++)
             runPhase(be.ctx[k], subInsts[k].opcode, BehaviorFetch,
                      subInsts[k].decoded);
@@ -777,8 +784,10 @@ LvxStaticInst::executeMicro(ExecContext *xc, trace::InstRecord *traceData,
         }
     }
 
-    BundleExec &be = isa->bundleExec();
+    // After prepareMicro, not before: the head micro-op may have just taken a
+    // different slot (see beginBundleExec).
     const bool suppressed = prepareMicro(xc, mi);
+    BundleExec &be = isa->bundleExec();
     const unsigned i = microOrder[mi];
 
     if (!suppressed) {
@@ -824,9 +833,9 @@ Fault
 LvxStaticInst::initiateMicro(ExecContext *xc, trace::InstRecord *traceData,
                              unsigned mi) const
 {
-    BundleExec &be =
-        static_cast<ISA *>(xc->tcBase()->getIsaPtr())->bundleExec();
+    ISA *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
     const bool suppressed = prepareMicro(xc, mi);
+    BundleExec &be = isa->bundleExec();
     const unsigned i = microOrder[mi];
 
     if (suppressed) {
@@ -859,6 +868,72 @@ LvxStaticInst::initiateMicro(ExecContext *xc, trace::InstRecord *traceData,
     return be.ctx[i].memFault;
 }
 
+bool
+LvxStaticInst::anyTransfersControl() const
+{
+    for (unsigned i = 0; i < numSubInsts; i++) {
+        if (isBcuSlot(subInsts[i].exu) && transfersControl(subInsts[i].opcode))
+            return true;
+    }
+    return false;
+}
+
+// Settle the bundle's end now rather than when its last micro-op's access
+// completes.  Only called for a bundle that transfers no control, so
+// finishBundle's next PC is the fall-through and depends on nothing the
+// access returns; what it would otherwise do late -- after younger bundles
+// had set their own PC -- is rewind execution to this bundle's successor.
+//
+// The bundle write trace (LVXW) is emitted from here too, so under retirement
+// it does not carry the loaded value: the write happens later, at completion.
+// That is a debug-flag-only fidelity loss and the reason retirement is a
+// timing-model option rather than the default.
+void
+LvxStaticInst::finishBundleNow(ExecContext *xc) const
+{
+    BundleExec &be =
+        static_cast<ISA *>(xc->tcBase()->getIsaPtr())->bundleExec();
+
+    if (be.finished)
+        return;
+
+    panic_if(anyTransfersControl(),
+             "LVX bundle at %#x: finishing early though it transfers control",
+             be.base);
+
+    finishBundle(xc, be);
+    be.finished = true;
+}
+
+bool
+LvxMicroInst::canFinishMacroopEarly() const
+{
+    const LvxStaticInst *m = static_cast<LvxStaticInst *>(macro.get());
+
+    return isLastMicroop() && !m->anyTransfersControl();
+}
+
+void
+LvxMicroInst::finishMacroopEarly(ExecContext *xc) const
+{
+    static_cast<LvxStaticInst *>(macro.get())->finishBundleNow(xc);
+}
+
+void
+LvxMicroInst::retainMacroopState(ExecContext *xc) const
+{
+    static_cast<ISA *>(xc->tcBase()->getIsaPtr())->retainBundleExec();
+}
+
+void
+LvxMicroInst::releaseMacroopState(ExecContext *xc) const
+{
+    ISA *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+
+    // The same slot completeMicro just ran against.
+    isa->releaseBundleExec(isa->completingBundleExec());
+}
+
 // Second half: the response has arrived, so re-run the execute phase with the
 // data in hand and commit for real. The two passes differ only in what the
 // memory helper returns -- a load or store body touches nothing else (see
@@ -867,8 +942,11 @@ Fault
 LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
                              trace::InstRecord *traceData, unsigned mi) const
 {
-    BundleExec &be =
-        static_cast<ISA *>(xc->tcBase()->getIsaPtr())->bundleExec();
+    ISA *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+    // Not bundleExec(): this access's bundle may have retired and a younger
+    // one be executing.  Responses arrive in the order the LSQ was given
+    // them, so the one completing is the oldest still waiting.
+    BundleExec &be = isa->completingBundleExec();
     const unsigned i = microOrder[mi];
     // prepareMicro is not called again: the snapshot is the one initiateMicro
     // took, and re-running the head's fetch phase here would read registers
@@ -899,7 +977,13 @@ LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
                  subInsts[i].decoded);
     }
 
-    if (mi + 1 == numSubInsts)
+    // Where the bundle decides its next PC, so it has to happen in program
+    // order.  That is why Execute must not retire a bundle's LAST micro-op
+    // with its access in flight: this would then run after younger bundles
+    // had already set the PC.  Execute::canRetireMemRef enforces it; retiring
+    // an EARLIER micro-op is fine, because the rest of the bundle still
+    // commits in order behind it and pins the slot meanwhile.
+    if (mi + 1 == numSubInsts && !be.finished)
         finishBundle(xc, be);
 
     return NoFault;

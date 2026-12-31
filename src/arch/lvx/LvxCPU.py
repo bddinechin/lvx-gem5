@@ -190,6 +190,23 @@ class LvxMinorCPU(BaseMinorCPU, LvxCPU):
     # commit in order, and the bundle's operand snapshot is already live,
     # which is the condition early issue across bundles does not meet.
     executeBundleMemoryIssue = True
+    # A load is interlocked at its CONSUMER on this machine, not at its commit:
+    # the scoreboard holds whoever reads the register, and everything else goes
+    # on.  In-order commit waiting for the response models something else
+    # entirely -- a load whose result nothing reads stalls the whole pipeline
+    # for its full latency, and only ONE bundle's accesses can be in flight,
+    # because executeBundleMemoryIssue sends just the stalled head's own
+    # macro-op.  Measured on tests/lvx/diff/issue_period_stream.s, whose trip is
+    # 9 bundles and 2 cold fills with nothing consuming the loaded values:
+    # 146.9 cycles a trip at 0.92 concurrent fills, against a DDR3 bandwidth
+    # floor near 10.  A VLIW's II is what the hardware does, so that gap is
+    # an artefact of the model, not a property of the machine.
+    #
+    # 31 and not more: LVX keeps a BundleExec per bundle with an access still
+    # in flight (completeMicro re-runs the behaviour against the snapshot
+    # initiateMicro took), and ISA::NumBundleExec is 32 -- these plus the
+    # executing bundle.  Raising this needs that raised with it.
+    executeMaxRetiredMemRefs = 31
     # Deliberately permissive. Two LSU slots issue per cycle, and a load
     # shadow means several accesses in flight at once -- an uncached load is
     # 15 cycles and a bundle may issue every cycle. Sized so that the queues

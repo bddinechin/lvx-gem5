@@ -214,6 +214,32 @@ class StaticInst : public RefCounted, public StaticInstFlags
     bool isSerializeBefore() const { return flags[IsSerializeBefore]; }
     bool isSerializeAfter() const { return flags[IsSerializeAfter]; }
     bool isSquashAfter() const { return flags[IsSquashAfter]; }
+    /** May the macro-op this micro-op ends be finished NOW, before this
+     *  micro-op's memory response arrives?  A micro-op that ends a macro-op
+     *  usually decides where execution goes next, which has to happen in
+     *  program order, so the default is no and MinorCPU's
+     *  executeMaxRetiredMemRefs then declines to retire it.  An ISA says yes
+     *  only when that decision does not depend on the access -- for a VLIW
+     *  bundle, when no syllable in it transfers control, so the next PC is
+     *  the fall-through. */
+    virtual bool canFinishMacroopEarly() const { return false; }
+
+    /** Do it: settle the macro-op's end (its next PC) now.  Called once, by
+     *  the retiring CPU, immediately before the ending micro-op leaves the
+     *  in-flight queue; the micro-op's own completion must then not repeat
+     *  it. */
+    virtual void finishMacroopEarly(ExecContext *xc) const {}
+
+    /** This micro-op's memory access has been retired ahead of its response,
+     *  so any per-macro-op execution state its completion will need must
+     *  survive the macro-op's commit.  Paired exactly with
+     *  releaseMacroopState, both called only by the retiring CPU, which is
+     *  the only place that knows whether completeAcc will run at all. */
+    virtual void retainMacroopState(ExecContext *xc) const {}
+
+    /** That access has now completed; the state may go. */
+    virtual void releaseMacroopState(ExecContext *xc) const {}
+
     bool
     isFullMemBarrier() const
     {

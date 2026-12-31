@@ -127,6 +127,16 @@ class LvxMicroInst : public StaticInst
     Fault completeAcc(PacketPtr pkt, ExecContext *xc,
                       trace::InstRecord *traceData) const override;
 
+    // See StaticInst: only for the micro-op that ends the bundle, and only
+    // when no syllable in it transfers control.
+    bool canFinishMacroopEarly() const override;
+    void finishMacroopEarly(ExecContext *xc) const override;
+
+    // A retired access still has to be completed against the bundle's operand
+    // snapshot, so that snapshot is held until it is.
+    void retainMacroopState(ExecContext *xc) const override;
+    void releaseMacroopState(ExecContext *xc) const override;
+
     void advancePC(PCStateBase &pc_state) const override;
 
     std::string generateDisassembly(
@@ -186,6 +196,14 @@ class LvxStaticInst : public StaticInst
                         unsigned mi) const;
     Fault completeMicro(PacketPtr pkt, ExecContext *xc,
                         trace::InstRecord *traceData, unsigned mi) const;
+
+    // Does any syllable of this bundle transfer control?  If none does, the
+    // bundle's next PC is its fall-through and does not depend on any
+    // access, which is what makes finishing it early safe.
+    bool anyTransfersControl() const;
+
+    // Run finishBundle now if it has not run, and remember that it has.
+    void finishBundleNow(ExecContext *xc) const;
 
   private:
     // Shared by all three: take the bundle's operand snapshot if `mi' is the

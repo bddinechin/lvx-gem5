@@ -60,7 +60,35 @@
 # added since 44.3 was measured -- the in-flight reader scan, the
 # write-after-write writer scan, and instPastAbortPoint -- each of which
 # declines retirements the earlier figure took.  Do not plan against 44.3.
-# The non-monotonicity (8 is exactly 0, and worse than 2) is NOT explained.
+#
+# The depth curve on THIS fixture, with retirements counted (the DPRINTF in
+# Execute::retireSentMemRefs) so that "the knob did nothing" and "the knob
+# fired and cycles did not move" are told apart:
+#
+#     depth   retirements   cycles      depth   retirements   cycles
+#         0             0   146749         9         14976    79612
+#         1             6   146749        10         14000    78543
+#         2         12000   144311        11         15000    78543
+#         4         12000   142534        12         14001    77191
+#         6         12000   140211        16         16000    70028
+#         7         14000   140211        31         16000    70028
+#         8            98   146399
+#
+# Two things to read off it.  First, the cycle benefit has a THRESHOLD near 9
+# and saturates at 16: depths 2-7 retire twelve to fourteen thousand accesses
+# and barely move the cycles, because what matters is not how many retire but
+# how many are outstanding AT ONCE to overlap fills.  So 0 and 31 are the
+# endpoints to compare; nothing between them is a gradient.
+#
+# Second, depth 8 is a sharp reproducible collapse -- 98 retirements where 7
+# gives 14000 and 9 gives 14976.  It is NOT the feature failing to fire (98 is
+# not 0, so it is not depth 0 wearing another label) and it is NOT a defect in
+# canRetireMemRef: on a compiled vectorized kernel (the s132 reproducer,
+# retire_depth.c) depths 7, 8 and 9 are IDENTICAL, 38637 retirements and the
+# same cycle count. So it is a resonance between this limit and this
+# hand-written 9-bundle loop's structure, and correctness is unaffected --
+# check_retire_depth.sh passes at depth 8.  Worth knowing before reading a
+# cycle number off any single depth on a synthetic fixture.
 #
 # STILL SHORT of II, and knowingly.  The floor a real in-order VLIW with
 # non-blocking loads reaches here is DDR3's 12.8 B/cycle over 128 bytes, about

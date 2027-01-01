@@ -1016,7 +1016,8 @@ LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
             // is the write being misdirected.  LVXD separates those two.
             if (debug::LvxBundle) {
                 std::ostringstream ds;
-                ds << "LVXD pc=" << std::hex << be.base << " mi=" << std::dec
+                ds << "LVXD pkt=" << (void *)pkt
+                   << " pc=" << std::hex << be.base << " mi=" << std::dec
                    << mi << " addr=" << std::hex << pkt->getAddr()
                    << " size=" << std::dec << pkt->getSize() << " d=";
                 for (unsigned k = 0; k < n; k++)

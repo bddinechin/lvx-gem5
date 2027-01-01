@@ -690,6 +690,21 @@ LSQ::SplitDataRequest::retireResponse(PacketPtr response)
         if (isLoad) {
             DPRINTFS(MinorMem, (&port), "Copying read data\n");
             std::memcpy(packet->getPtr<uint8_t>(), data, request->getSize());
+            // INSTRUMENTATION: the packet's identity and the first bytes now
+            // in it.  Compared against what completeMicro reads, this says
+            // whether a DIFFERENT packet is handed over or the SAME one has
+            // been freed or overwritten meanwhile.
+            {
+                std::ostringstream fs;
+                fs << "LVXF pkt=" << (void *)packet << " addr=" << std::hex
+                   << request->getVaddr() << " size=" << std::dec
+                   << request->getSize() << " d=";
+                const uint8_t *b = packet->getConstPtr<uint8_t>();
+                for (unsigned k = 0; k < request->getSize() && k < 32; k++)
+                    fs << std::hex << std::setw(2) << std::setfill('0')
+                       << (unsigned)b[k];
+                DPRINTFS(MinorMem, (&port), "%s\n", fs.str().c_str());
+            }
         }
         packet->makeResponse();
     }

@@ -134,8 +134,8 @@ class LvxMicroInst : public StaticInst
 
     // A retired access still has to be completed against the bundle's operand
     // snapshot, so that snapshot is held until it is.
-    void retainMacroopState(ExecContext *xc) const override;
-    void releaseMacroopState(ExecContext *xc) const override;
+    void retainMacroopState(ThreadContext *tc) const override;
+    void releaseMacroopState(ThreadContext *tc) const override;
 
     void advancePC(PCStateBase &pc_state) const override;
 

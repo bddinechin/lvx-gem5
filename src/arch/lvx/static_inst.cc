@@ -919,16 +919,22 @@ LvxMicroInst::finishMacroopEarly(ExecContext *xc) const
     static_cast<LvxStaticInst *>(macro.get())->finishBundleNow(xc);
 }
 
+// A ThreadContext and not an ExecContext: these need only the ISA, and
+// constructing an ExecContext SETS THE THREAD'S PC to the instruction's
+// (minor/exec_context.hh) -- which is why executeMemRefInst saves and restores
+// it around one.  Building one here just to reach the ISA left the PC at a
+// retired micro-op's address with nothing to put it back, and execution
+// eventually branched to 0.
 void
-LvxMicroInst::retainMacroopState(ExecContext *xc) const
+LvxMicroInst::retainMacroopState(ThreadContext *tc) const
 {
-    static_cast<ISA *>(xc->tcBase()->getIsaPtr())->retainBundleExec();
+    static_cast<ISA *>(tc->getIsaPtr())->retainBundleExec();
 }
 
 void
-LvxMicroInst::releaseMacroopState(ExecContext *xc) const
+LvxMicroInst::releaseMacroopState(ThreadContext *tc) const
 {
-    ISA *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+    ISA *isa = static_cast<ISA *>(tc->getIsaPtr());
 
     // The same slot completeMicro just ran against.
     isa->releaseBundleExec(isa->completingBundleExec());

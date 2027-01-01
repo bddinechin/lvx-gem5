@@ -1827,6 +1827,7 @@ Execute::canRetireMemRef(const MinorDynInstPtr &inst, ThreadID thread_id)
     if (lsq.findResponse(inst))
         return false;
 
+
     /* A fault has to be reported where it is still precise. */
     if (inst->translationFault != NoFault)
         return false;
@@ -1914,20 +1915,23 @@ Execute::retireSentMemRefs(ThreadID thread_id, BranchData &branch)
          *  canRetireMemRef has already asked whether that is possible. */
         bool ends_macroop = inst->isLastOpInInst();
 
-        {
+        /* Whatever per-macro-op state this access's completion will need has
+         *  to outlive the macro-op's commit now.  Through the ThreadContext:
+         *  building an ExecContext would set the thread's PC to this
+         *  instruction's (see minor/exec_context.hh), and for a micro-op that
+         *  does NOT end its macro-op nothing here would put it back. */
+        inst->staticInst->retainMacroopState(cpu.getContext(thread_id));
+
+        /* If this ends its macro-op, the end has to be settled before anything
+         *  younger commits and sets its own next PC.  canRetireMemRef has
+         *  already asked whether that is possible.  Here an ExecContext IS
+         *  wanted: finishBundle reads the PC it sets and stages the next one
+         *  on top of it, and tryToBranch below then advances onto it. */
+        if (ends_macroop) {
             ExecContext context(cpu, *cpu.threads[thread_id], *this, inst);
 
-            /* Whatever per-macro-op state this access's completion will need
-             *  has to outlive the macro-op's commit now. */
-            inst->staticInst->retainMacroopState(&context);
-
-            /* If this ends its macro-op, the end has to be settled before
-             *  anything younger commits and sets its own next PC.
-             *  canRetireMemRef has already asked whether that is possible. */
-            if (ends_macroop) {
-                inst->staticInst->finishMacroopEarly(&context);
-                ex_info.lastCommitWasEndOfMacroop = true;
-            }
+            inst->staticInst->finishMacroopEarly(&context);
+            ex_info.lastCommitWasEndOfMacroop = true;
         }
 
         /* Before it leaves: no consumer may now issue until the data is
@@ -1939,6 +1943,7 @@ Execute::retireSentMemRefs(ThreadID thread_id, BranchData &branch)
 
         ex_info.lastPredictionSeqNum = inst->id.predictionSeqNum;
         in_flight.pop();
+
         ex_info.retiredMemInsts.push_back(inst);
 
         /* Deliberately NOT clearInstDests here.  The destination is written
@@ -1990,6 +1995,15 @@ Execute::completeRetiredMemRefs(ThreadID thread_id, BranchData &branch)
 
         DPRINTF(MinorExecute, "Completing retired mem ref: %s\n", *inst);
 
+        /* handleMemResponse builds an ExecContext, and that SETS THE THREAD'S
+         *  PC to this instruction's.  The ordinary path ends in tryToBranch,
+         *  which advances it again; this one settled the macro-op's end back
+         *  at retirement and suppresses tryToBranch, so nothing would restore
+         *  it and execution would resume from a retired micro-op's address.
+         *  Same save/restore executeMemRefInst does around initiateAcc. */
+        ThreadContext *thread = cpu.getContext(thread_id);
+        std::unique_ptr<PCStateBase> old_pc(thread->pcState().clone());
+
         /* Pops the response itself.  No branch: this macro-op's end was
          *  settled at retirement (retireSentMemRefs). */
         handleMemResponse(inst, response, no_branch, fault, false);
@@ -2007,12 +2021,10 @@ Execute::completeRetiredMemRefs(ThreadID thread_id, BranchData &branch)
             " instructions have already committed",
             name(), *inst, fault->name());
 
-        /* The state its completion needed may go now. */
-        {
-            ExecContext context(cpu, *cpu.threads[thread_id], *this, inst);
+        thread->pcState(*old_pc);
 
-            inst->staticInst->releaseMacroopState(&context);
-        }
+        /* The state its completion needed may go now. */
+        inst->staticInst->releaseMacroopState(thread);
 
         /* Now the data is written, so dependents may issue. */
         scoreboard[thread_id].clearInstDests(inst, inst->isMemRef());

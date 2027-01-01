@@ -235,10 +235,10 @@ class StaticInst : public RefCounted, public StaticInstFlags
      *  survive the macro-op's commit.  Paired exactly with
      *  releaseMacroopState, both called only by the retiring CPU, which is
      *  the only place that knows whether completeAcc will run at all. */
-    virtual void retainMacroopState(ExecContext *xc) const {}
+    virtual void retainMacroopState(ThreadContext *tc) const {}
 
     /** That access has now completed; the state may go. */
-    virtual void releaseMacroopState(ExecContext *xc) const {}
+    virtual void releaseMacroopState(ThreadContext *tc) const {}
 
     bool
     isFullMemBarrier() const

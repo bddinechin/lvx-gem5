@@ -162,6 +162,13 @@ class ISA : public BaseISA
         }
         // The current slot has an access in flight, so it has to be kept.
         // Record it as outstanding and take a free one.
+        //
+        // Bounds FIRST: incrementing before knowing a slot is free wrote past
+        // _bundleOrder when the pool was exhausted, and a corrupted array is a
+        // segfault somewhere else entirely -- it surfaced in Execute::issue.
+        panic_if(_bundleInUse >= NumBundleExec,
+                 "LVX: bundle-execution slots exhausted (%u retained)",
+                 _bundleInUse);
         _bundleOrder[_bundleInUse++] = _bundleCur;
         for (unsigned i = 0; i < NumBundleExec; i++) {
             if (!_bundleExec[i].retained && i != _bundleCur) {
@@ -212,12 +219,21 @@ class ISA : public BaseISA
     {
         panic_if(!be.retained, "LVX: releasing a bundle with nothing retained "
                                "(pc %#x)", be.base);
-        if (--be.retained == 0 && _bundleInUse &&
-            &be == &_bundleExec[_bundleOrder[0]])
-        {
-            for (unsigned i = 1; i < _bundleInUse; i++)
-                _bundleOrder[i - 1] = _bundleOrder[i];
+        if (--be.retained != 0)
+            return;
+
+        // Unlink wherever it sits, not only at the head.  Releases are
+        // normally in order, but a slot that reached zero anywhere else and
+        // was left in the list would never be reclaimed, and the pool would
+        // fill up and then overflow.
+        for (unsigned i = 0; i < _bundleInUse; i++) {
+            if (&_bundleExec[_bundleOrder[i]] != &be)
+                continue;
+
+            for (unsigned j = i + 1; j < _bundleInUse; j++)
+                _bundleOrder[j - 1] = _bundleOrder[j];
             _bundleInUse--;
+            return;
         }
     }
     using Params = LvxISAParams;

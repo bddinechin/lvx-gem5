@@ -2,7 +2,7 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — stub decoder (see decoder.hh).
+ * Syllable accumulation and bundle hand-off; see decoder.hh.
  */
 
 #include "arch/lvx/decoder.hh"

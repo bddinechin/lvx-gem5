@@ -2,8 +2,10 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — foundational header, not yet compile-verified.
- * The bundle/micro-op interplay is finalized with the Layer C decoder (task #9).
+ * The PC state: a bundle-granular PC with a micro-PC for its syllables, plus
+ * the three things a fetch unit has to carry that a plain PC does not -- the
+ * bundle's byte size, the RISC-V (PS.RV) fetch mode, and how the last redirect
+ * is to be charged.
  */
 
 #ifndef __ARCH_LVX_PCSTATE_HH__

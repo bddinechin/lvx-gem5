@@ -173,6 +173,29 @@ static const OpDesc operand_desc[OperandId__NUM] = {
 
 static const int opset__UNDEF[] = { -1 };
 
+/* Every operand set fits the decoded[] array the caller supplies.
+ *
+ * lvx_decode_operands writes decoded[i] for i over the whole set and the array
+ * is SubInst::decoded, sized LVX_MAX_DECODED_OPERANDS -- so a set wider than
+ * that would write past the end of a decoded bundle's storage, silently, and
+ * corrupt the neighbouring sub-instruction.  Checking it HERE, per generated
+ * row, is what makes the bound a build-time fact of the description rather than
+ * a comment asking someone to recount ("observed <= ~6", which is still true:
+ * the widest set in either core's table is 6).  OPERANDS' first field is the
+ * set's own element count, so nothing has to be derived. */
+#define OPERAND(o)        /* nothing: only the count is wanted */
+#define OPERANDS(n, list) n
+#define Operand(ID, MTH, WT, ENC, DEC)
+#define Operands(ID, OPS, REL, ENC, DEC) \
+    _Static_assert((OPS) <= LVX_MAX_DECODED_OPERANDS, \
+                   "operand set " #ID " has more operands than " \
+                   "LVX_MAX_DECODED_OPERANDS (behavior_rt.h)");
+#include "arch/lvx/generated/Operand.def"
+#undef Operands
+#undef Operand
+#undef OPERANDS
+#undef OPERAND
+
 /* ------------------------------------------------------------------ *
  * 5b. Opcode -> Scheduling, for the bundling-rule check.              *
  *                                                                     *
@@ -190,6 +213,25 @@ const unsigned char lvx_opcode_scheduling[Opcode__NUM] = {
 #undef Opcode
 };
 #undef SCHEDULING
+
+/* ------------------------------------------------------------------ *
+ * 5c. Opcode -> mnemonic, for diagnostics.                            *
+ *                                                                     *
+ * The only thing in this port that can name the instruction a panic   *
+ * came from: a behaviour helper is handed the BehaviorContext and      *
+ * nothing else, so without this a "unknown intcomp code 9" says which  *
+ * modifier value was wrong and not which instruction carried it.       *
+ * Here for the same reason the scheduling table is (sparse designated  *
+ * initializers are C, not C++); rows the description does not emit --  *
+ * Opcode__UNDEF among them -- stay null, so every reader must check.   *
+ * ------------------------------------------------------------------ */
+#define MNEMONIC(s) s
+const char *const lvx_opcode_mnemonic[Opcode__NUM] = {
+#define Opcode(ID, SCH, DC, CW, OPS, INC, MN, SY, AA) [Opcode_##ID] = MN,
+#include "arch/lvx/generated/Opcode.def"
+#undef Opcode
+};
+#undef MNEMONIC
 
 /* ------------------------------------------------------------------ *
  * 6. Opcode -> operand-set array.                                    *

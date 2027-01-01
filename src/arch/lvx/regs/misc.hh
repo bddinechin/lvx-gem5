@@ -2,7 +2,9 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — foundational header, not yet compile-verified.
+ * The misc-register class: the SRS system-register address space, with the
+ * handful of addresses and bit fields this port names, all taken from the
+ * generated headers.
  */
 
 #ifndef __ARCH_LVX_REGS_MISC_HH__

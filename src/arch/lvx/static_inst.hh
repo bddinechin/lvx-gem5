@@ -31,8 +31,12 @@ namespace gem5
 namespace LvxISA
 {
 
-// Max operand fields any single LVX instruction decodes into (observed <= ~6).
-inline constexpr unsigned MaxOperandsPerInst = 12;
+// Max operand fields any single LVX instruction decodes into.  Read from
+// behavior_rt.h, the one header the C producer (operands.c) and this C++
+// consumer share, and checked there against every generated operand set --
+// rather than written here with "observed <= ~6" beside it, which is how a cap
+// goes stale against its own table.
+inline constexpr unsigned MaxOperandsPerInst = LVX_MAX_DECODED_OPERANDS;
 
 // A bundle's aggregated source/destination register lists for the timing CPUs'
 // dependency graph. The bounds are the worst case rather than an estimate: one
@@ -41,7 +45,7 @@ inline constexpr unsigned MaxOperandsPerInst = 12;
 // BSELQ and COPYO), and a bundle issues at most MaxBundleIssue of them, so a
 // bundle cannot exceed the product. Dedup usually keeps the real count far
 // below it; overflowing would silently drop a dependency, which understates
-// the cycle count, so setUpRegs panics instead (see there).
+// the cycle count, so RegLists::addSrc/addDst panic instead (static_inst.cc).
 //
 // lvx_2's register-buffer operands (up to 64 XVR regs for buffer64Reg) are not
 // tracked yet and will raise MaxInstSrcRegs when they reach this port.

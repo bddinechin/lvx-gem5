@@ -16,20 +16,33 @@ LVX does **not** use gem5's `.isa` parser. Instruction **decode** and
 Build selection: `build_opts/LVX` → `USE_LVX_ISA` (see `Kconfig`). SE-mode
 (AtomicSimpleCPU) functional simulation is the Phase 1–3 target.
 
-## Planned files (added incrementally)
+## The files
+
+Everything under `generated/` is MDS output, delivered by `make refresh` and
+`.gitignore`d here: **never edit it, and never fix a bug there** — the fix
+belongs in the `lvx-mds` description. `lvx_registers.h` is delivered the same
+way despite not sitting in that directory. Everything else is hand-written.
 
 | File | Layer | Role |
 |------|-------|------|
-| `generated/behavior_bodies.inc`, `generated/Decode.c` | A | MDS output (regenerated from sibling `lvx-mds`), compiled as C |
-| `shim.{cc,hh}`, `int256.{cc,hh}` | B | runtime API (`operandRead`/`operandFromValue`/`operandFromRegFile`/`commitRegFiles`, `MEM_*`, PC/branch, `syscall`) over `ExecContext`; FP → gem5 SoftFloat; int256_t is LVX-owned (header-only over __int128) |
-| `decoder.{cc,hh}` | C | read syllables to bundle end (parallel bit), reassemble IMMX/magic immediates, per-instruction decode via `Decode.c`, build `LvxStaticInst`s |
-| `insts/*.{cc,hh}` | C | `LvxStaticInst` (macroop/microop) dispatching `execute()` to generated bodies; fetch/execute/commit sequencing |
-| `isa.{cc,hh}`, `LvxISA.py` | B | `BaseISA`: 512-reg file (r0–r63 GPR, SFR/XCR misc), reset |
-| `regs/*.hh` | B | register classes and indices |
-| `pcstate.hh` | C | per-instruction PC (LVX PC = first syllable of the instruction) |
-| `process.cc`, `reg_abi.{cc,hh}` | B | SE process, LVX ABI arg/ret conventions, `scall` → `SyscallDesc` |
-| `faults.{cc,hh}` | B | traps (`throw_PRIVILEGE`/`throw_OPCODE`, …) |
-| `remote_gdb.{cc,hh}` | B | GDB stub for `lvx-gdb` |
+| `generated/behavior_bodies.inc`, `generated/Decode.c` | A | MDS output, compiled as C |
+| `generated/lvx_enums.h`, `Opcode.def`, `Operand.def`, `RegClass.def`, `Immediate.def` | A | the tables `operands.c` X-macro-expands |
+| `generated/reg_operands.inc`, `lvx_stages.h`, `lvx_reservations.h`, `lvx_csrs.h`, `regfile_map.inc`, `helper_stubs.inc` | A | per-opcode dependences and latencies, the pipeline stages and bundle bounds, the CSR fields, the SFR-file exceptions, the panic stubs |
+| `shim.{cc,hh,h}`, `int256.h` | B | the runtime the generated bodies call: operand slots, register files, control storage, `MEM_*`, the syscall ABIs, GUARD/MASK, the bundle write log and its undo. `int256_t` is LVX-owned and header-only over `__int128` |
+| `shim_fp.cc` | B | the f16/f32/f64 operator helpers over Berkeley SoftFloat |
+| `behavior_iface.hh`, `behavior_rt.h` | A/B | the C++ view of the generated C symbols, and the C types those bodies are compiled against |
+| `operands.{c,hh}` | C | fill `decoded[]` from the syllables, reusing the MDS Operand/RegClass/Immediate tuples; also the opcode→scheduling and opcode→mnemonic tables, which need C's sparse designated initializers |
+| `decoder.{cc,hh}` | C | accumulate syllables to the bundle's parallel bit; decode-cache the result |
+| `static_inst.{cc,hh}` | C | the bundle as a gem5 macroop and its syllables as micro-ops: steering, IMMX attribution, the micro-op order, the operand snapshot, next PC, the register lists and latency buckets |
+| `bundle_resources.hh` | C | the bundling rule — every resource's reservations against its availability |
+| `isa.{cc,hh}`, `LvxISA.py` | B | `BaseISA`: the SRS misc-reg file, privilege, the Sdtrig triggers, the hardware-loop fetch redirect, the bundle-execution pool |
+| `regs/*.hh` | B | the register classes: GPRs, the SRS space, the XVR vector file |
+| `pcstate.hh` | C | bundle-granular PC plus micro-PC, bundle size, RV fetch mode, redirect cost |
+| `process.cc`, `se_workload.cc` | D | SE process and workload: load an LVX ELF, set up the stack, run it |
+| `faults.{cc,hh}` | B | the architectural traps as gem5 Faults, over the description's own Events |
+| `remote_gdb.{cc,hh}` | B | the GDB stub, including the hardware watchpoints |
+| `mmu.hh`, `tlb.hh`, `interrupts.hh` | B | SE-mode translation and the interrupt controller |
+| `LvxCPU.py` | B | the CPU bindings and `minor`'s functional-unit pool |
 
 ## Notes / gotchas
 

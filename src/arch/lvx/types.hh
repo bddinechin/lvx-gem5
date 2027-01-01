@@ -2,7 +2,9 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — foundational header, not yet compile-verified.
+ * The fetch-level types: one syllable (MachInst), one fetched bundle
+ * (ExtMachInst, the decode key), and the bundle bounds, all three of which are
+ * read from the generated header rather than written here.
  */
 
 #ifndef __ARCH_LVX_TYPES_HH__

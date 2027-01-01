@@ -89,10 +89,3 @@ DebugFlag('LvxDecode', tags=['lvx isa'])
 # One line per executed bundle -- PC, syllables, and the slot each instruction
 # was steered to -- for replaying the ISS against an RTL front end (lvx-rtl).
 DebugFlag('LvxBundle', tags=['lvx isa'])
-
-# Added incrementally as the port is built up (Phase 1):
-#   process.cc / LvxSeWorkload.py - SE-mode process/ABI, scall -> SyscallDesc
-#   reg_abi.cc                    - kv4-v1 ABI arg/return conventions
-#   faults.cc                     - fault/trap handling
-#   remote_gdb.cc                 - GDB stub
-#   LvxMMU.py / LvxInterrupts.py / LvxCPU.py - to run (not just link)

@@ -23,6 +23,7 @@
 #include "arch/lvx/reg_operands.hh"
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/regs/misc.hh"
+#include "arch/lvx/regs/vec.hh"
 #include "arch/lvx/shim.hh"
 #include "base/logging.hh"
 #include "base/trace.hh"
@@ -68,8 +69,14 @@ enum Exu
     EXU_LSU0, EXU_LSU1, EXU_EXT0, EXU_EXT1, EXU__
 };
 
-// The first slot of the pair an IMMX tag names.
-inline Exu immxTagExu0(unsigned tag) { return (Exu)(EXU_ALU0 + (tag << 1)); }
+// The predicable slots: every slot but the two BCUs, which no prefix can name.
+// `activate' is eight bits wide and bit b is EXU_ALU0 + b, so this is both the
+// mask's width and the number of slots a GUARD or MASK can reach -- the same
+// eight BundlePredication::MaxUnits sizes its arrays by, asserted below.
+inline constexpr unsigned NumPredicableSlots = EXU__ - EXU_ALU0;
+
+// The EXT pair, named rather than written as a 2 at its use below.
+inline constexpr unsigned NumExtSlots = EXU_EXT1 - EXU_EXT0 + 1;
 
 // ADR 0009 retired the per-slot extension-capacity rule, and nothing replaced it.
 // immxCapacity read, from a main syllable alone, whether an instruction could
@@ -93,20 +100,43 @@ static_assert(EXU__ == MaxBundleIssue,
               "the Exu enum and MaxBundleIssue must agree: both are the "
               "LVX issue slots, and the bundle syllable bound derives from it");
 
+// And the predication mask covers exactly the non-BCU slots.  BundlePredication
+// sizes its per-unit arrays by MaxUnits and the driver indexes them by
+// `exu - EXU_ALU0', so a slot added to one side without the other would either
+// read past the arrays or leave the new slot unpredicable with no diagnostic.
+static_assert(NumPredicableSlots == BundlePredication::MaxUnits,
+              "the predicable slots and BundlePredication::MaxUnits must "
+              "agree: both are `activate''s eight bits");
+
+// The architectural register files this port models, against the generated
+// register enum.  No back end exports a count for them (lvx_registers.h carries
+// LVX_SFR_COUNT alone), so unlike the bundle bounds in types.hh these are still
+// written by hand -- and an assert is what is available until BE/GEM5 exports
+// GRS and XRS counts the way it exports the bundle ones.
+static_assert(Register_lvx_R63 - Register_lvx_R0 + 1 == int_reg::NumRegs,
+              "int_reg::NumRegs must be the GRS register count");
+static_assert(Register_lvx_A63 - Register_lvx_A0 + 1 == vec_reg::NumRegs,
+              "vec_reg::NumRegs must be the XVR register count");
+
 // Steering is the BOTTOM two bits of a syllable and the IMMX tag the two just
 // under the parallel bit; they were 30..29 and 28..27 before 2026-12-13.
 inline unsigned steering(uint32_t s) { return s & 0x3; }
 inline unsigned reserved2(uint32_t s) { return (s >> 29) & 0x3; }
 inline bool     parallelBit(uint32_t s) { return (s >> 31) & 0x1; }
 
+// An instruction spans at most MaxInstSyllables words, so its extensions are
+// one fewer than that -- written as the difference rather than as a 2, which is
+// what the IMMX attribution below also bounds itself by.
+inline constexpr unsigned MaxInstImmx = MaxInstSyllables - 1;
+
 // One instruction being assembled from the bundle: its main syllable plus up
-// to two IMMX extension syllables, and the bundle index of the main syllable
+// to MaxInstImmx extension syllables, and the bundle index of the main syllable
 // (for PC-relative operands, which are based on the instruction's first
 // syllable's PC).
 struct IssuedInsn
 {
     uint32_t opcode = 0;
-    uint32_t immx[2] = {0, 0};
+    uint32_t immx[MaxInstImmx] = {};
     unsigned immxCount = 0;
     unsigned nsyll = 0;      // 0 == slot unused
     unsigned opcodeIndex = 0;
@@ -127,9 +157,10 @@ struct IssuedInsn
 // the second may not have been seen yet. Each group's run is buffered in
 // arrival order and split afterwards.
 LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
-    // Placeholder OpClass; setUpRegs() overrides it per bundle to the latency
-    // bucket derived from the MDS pipeline stages (see there). IntAluOp here so
-    // the object is well-formed before decode.
+    // Placeholder OpClass, and it stays one: a bundle macroop is never issued,
+    // so each micro-op sets its own from the latency bucket its syllable's
+    // stages give (LvxMicroInst's constructor).  IntAluOp here so the object is
+    // well-formed before decode.
     : StaticInst("lvx_bundle", IntAluOp), machInst(emi)
 {
     // A bundle is a macroop and its syllables are its micro-ops; gem5 reads
@@ -208,11 +239,11 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
                     if (malformed.empty())
                         malformed = csprintf("syllable %u is an IMMX with no "
                                              "preceding instruction", i);
-                } else if (issued[lastMain].immxCount >= 2) {
+                } else if (issued[lastMain].immxCount >= MaxInstImmx) {
                     if (malformed.empty())
-                        malformed = csprintf("more than two IMMX syllables on "
+                        malformed = csprintf("more than %u IMMX syllables on "
                                              "the instruction in slot %d",
-                                             lastMain);
+                                             MaxInstImmx, lastMain);
                 } else {
                     IssuedInsn &own = issued[lastMain];
                     own.immx[own.immxCount++] = syll;
@@ -251,8 +282,9 @@ LvxStaticInst::LvxStaticInst(const ExtMachInst &emi)
           // nothing -- every EXT-class opcode reserves MISC or AUXW, both of
           // availability 2, so two was already the ceiling.
           case Steer_EXT:
-            if (extInuse < 2) assign((Exu)(EXU_EXT0 + extInuse), syll, i), extInuse++;
-            else overflow("EXT", 2, i);
+            if (extInuse < NumExtSlots)
+                assign((Exu)(EXU_EXT0 + extInuse), syll, i), extInuse++;
+            else overflow("EXT", NumExtSlots, i);
             break;
         }
         if (!parallelBit(syll))
@@ -512,22 +544,21 @@ writesMem(unsigned opcode)
 // mode? The SE-mode system call reads and writes guest memory itself (a
 // write(2) reads its buffer), so to MinorCPU it is a memory access outside the
 // LSQ, exactly as an atomic is. The description has no flag for it, so it is
-// read off the mnemonic; a switch, because Opcode.def's order is not promised
-// to be the enum's.
+// read off the mnemonic, through operands.c's generated table.
+//
+// That table replaced a switch over every Opcode.def row -- one case per
+// opcode, each with the same pair of strcmps against its own MNEMONIC -- which
+// answered the same question by expanding the table into this function instead
+// of indexing it. Null is an opcode the description emits no row for, and
+// answers false exactly as that switch's `default' did.
 bool
 entersHost(unsigned opcode)
 {
-    switch (opcode) {
-#define MNEMONIC(s) s
-#define Opcode(ID, SCH, DC, CW, OPS, INC, MN, SY, AA)                    \
-      case Opcode_##ID:                                                  \
-        return std::strcmp(MN, "scall") == 0 || std::strcmp(MN, "ecall") == 0;
-#include "arch/lvx/generated/Opcode.def"
-#undef Opcode
-#undef MNEMONIC
-      default:
+    if (opcode >= (unsigned)Opcode__NUM)
         return false;
-    }
+    const char *mn = lvx_opcode_mnemonic[opcode];
+    return mn && (std::strcmp(mn, "scall") == 0
+                  || std::strcmp(mn, "ecall") == 0);
 }
 
 bool isBcuSlot(unsigned exu) { return exu == EXU_BCU0 || exu == EXU_BCU1; }
@@ -609,31 +640,22 @@ LvxStaticInst::fetchMicroop(MicroPC upc) const
 Fault
 LvxStaticInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
 {
-    panic("LVX: a bundle macroop was executed directly; gem5 should have "
-          "fetched its micro-ops (isMacroop/fetchMicroop)");
+    panic("LVX bundle at %#x (%u syllable(s), %u instruction(s)): the macroop "
+          "was executed directly; gem5 should have fetched its micro-ops "
+          "(isMacroop/fetchMicroop)",
+          xc->pcState().instAddr(), (unsigned)machInst.nsyll, numSubInsts);
 }
 
-// Run micro-op `mi' of this bundle.
-//
-// The bundle's parallel semantics live in the head micro-op's snapshot: it
-// runs *every* syllable's fetch phase, which is every register read the
-// bundle makes, into the thread's BundleExec. Each micro-op then executes and
-// commits out of that, so a register written by one syllable is invisible to
-// the next -- which is what makes `copyd $r1 = $r2 ; copyd $r2 = $r1' an
-// exchange (tests/lvx/diff/parallel.s).
-//
-// Why a snapshot and not deferred writes: both work, and this one leaves the
-// behaviour code exactly as it was. Note that functional correctness does not
-// depend on the timing model at all -- gem5 executes at *commit* and commits
-// in order, so every older instruction has already written its registers
-// before the head micro-op snapshots them, whatever the scoreboard said.
 // Take the bundle's operand snapshot if this is the head micro-op, check that
 // the snapshot in hand is this bundle's, and say whether a GUARD in the bundle
 // suppressed this syllable.
 //
-// The snapshot is the whole of the bundle's parallel read semantics: it runs
-// *every* syllable's fetch phase, which is every register read the bundle
-// makes, so a register written by one syllable is invisible to the next.
+// The snapshot is the whole of the bundle's parallel read semantics: the head
+// micro-op runs *every* syllable's fetch phase, which is every register read
+// the bundle makes, into the thread's BundleExec.  Each micro-op then executes
+// and commits out of that, so a register written by one syllable is invisible
+// to the next -- which is what makes `copyd $r1 = $r2 ; copyd $r2 = $r1' an
+// exchange (tests/lvx/diff/parallel.s).
 //
 // Why a snapshot and not deferred writes: both work, and this one leaves the
 // behaviour code exactly as it was. Note that functional correctness does not
@@ -725,7 +747,7 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
     // Every GUARD has run by now -- buildMicroOrder puts the non-transfer BCU
     // slots first, and a BCU slot is itself never guarded.
     const int bit = (int)subInsts[microOrder[mi]].exu - (int)EXU_ALU0;
-    return bit >= 0 && bit < 8 &&
+    return bit >= 0 && bit < (int)NumPredicableSlots &&
         ((be.predication.suppressMask >> bit) & 1u) != 0;
 }
 

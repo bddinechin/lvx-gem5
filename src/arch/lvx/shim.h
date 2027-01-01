@@ -2,7 +2,7 @@
  * LVX ISA support for gem5 — core runtime helper prototypes (Layer B).
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * These 17 "core" helpers are the fixed interface between the MDS-generated
+ * These "core" helpers are the fixed interface between the MDS-generated
  * behavior bodies (behavior.c, compiled as C) and the gem5 machine state. In
  * Kalray's ISS they live in helpers_core.h; here they are implemented in
  * shim.cc (C++) against a BehaviorContext / gem5 ThreadContext and exported
@@ -112,12 +112,10 @@ bool Behavior_bcucond(void *, uint8_t /*condcode*/, uint64_t /*value*/);
 /* SRHPC (privilege-level saved handler PC) update on RET/call return; no
  * architectural effect in SE-mode user execution. */
 void Behavior_srhpc_update(void *);
-/* SFR access permission checks (GET/SET/WFXL/WFXM). SE-mode user execution has
- * no privilege model, so every access is permitted. */
-bool Behavior_get_check_access (void *, uint16_t, uint8_t);
-bool Behavior_set_check_access (void *, uint16_t, uint64_t, uint8_t);
-bool Behavior_wfxl_check_access(void *, uint16_t, uint8_t);
-bool Behavior_wfxm_check_access(void *, uint16_t, uint8_t);
+/* The four *_check_access entry points that used to sit here are gone with the
+ * PL-ring ownership model (ADR 0008): no generated body calls them, nothing
+ * defines them, and a declaration of a helper that does not exist is a promise
+ * the link cannot keep.  See the note in shim.cc where the walk used to live. */
 /* GET: return the already-loaded SFR value (opnd2), no privilege side effects. */
 int256_t Behavior_get(void *, uint16_t /*sfr*/, uint64_t /*value*/);
 /* Integer comparison (COMP*): opnd1 = intcomp code, opnd2/opnd3 = the values;

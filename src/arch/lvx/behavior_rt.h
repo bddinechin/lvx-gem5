@@ -16,6 +16,18 @@
 // by operand decoding and consumed by HELPER(operandRead) etc.
 typedef uint64_t OperandDecoded;
 
+// How many of those one instruction decodes into: the size of the decoded[]
+// array LvxStaticInst hands to the behaviour, and the bound lvx_decode_operands
+// fills it up to.
+//
+// HERE, in the one header both sides include, because the producer is C
+// (operands.c) and the consumer is C++ (static_inst.hh) and a cap written twice
+// is a cap that goes stale -- which in this case would be a silent write past
+// SubInst::decoded rather than a diagnostic.  operands.c static-asserts every
+// generated operand set against it, so the description cannot outgrow it
+// without failing the build; the widest set is 6 today.
+#define LVX_MAX_DECODED_OPERANDS 12
+
 // Immediate operand value as used in fetch bodies.
 typedef int64_t ImmediateValue;
 
@@ -36,6 +48,19 @@ typedef void (*Behavior)(void *, OperandDecoded *, Processor);
 // shared by every stub, so without it the diagnostic could say only that *some*
 // helper was missing. It used to be a bare __builtin_trap() -- SIGILL with no
 // output at all, which cost three investigations before gdb named the frame.
+//
+// Its own linkage guard, not the includer's: behavior_iface.hh includes this
+// header inside an `extern "C"' block and operands.hh includes it outside one,
+// so without this the language linkage of the declaration would be decided by
+// whichever include a translation unit reached first -- and the header guard
+// makes the second one silent, so the two consumers would disagree the day
+// somebody sorted an include list.
+#ifdef __cplusplus
+extern "C" {
+#endif
 void lvx_behavior_unimpl(const char *helper) __attribute__((noreturn));
+#ifdef __cplusplus
+} // extern "C"
+#endif
 
 #endif // __ARCH_LVX_BEHAVIOR_RT_H__

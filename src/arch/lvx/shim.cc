@@ -2,15 +2,16 @@
  * LVX ISA support for gem5 — Layer B runtime shim (implementation).
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Implements the 17 core helpers (declared C-linkage in shim.h) that the
+ * Implements the core helpers (declared C-linkage in shim.h) that the
  * MDS-generated behavior bodies call, mapping the operand-slot / register-file
  * / control-storage model onto a gem5 ThreadContext. Semantics mirror Kalray's
- * ISS helpers_core.h; the system-register privilege-level read/write effects
- * are intentionally dropped (SE-mode user code — marked TODO).
+ * ISS helpers_core.h where the two still agree; the per-bit-field
+ * system-register ownership walk it also carried is gone with the PL-ring
+ * model (ADR 0008 -- see the note where it used to live).
  *
- * Verification: this file links into gem5 and is correct by reference to the
- * KVX helpers; end-to-end execution is exercised once the Layer C operand
- * decoder + LvxStaticInst land (#9) and the hello-world milestone runs (#10).
+ * The floating-point half is shim_fp.cc and the unimplemented remainder is
+ * generated as panic stubs (generated/helper_stubs.inc); what is exercised
+ * end to end is tests/lvx/diff's matrix and the validation suite.
  */
 #include "arch/lvx/shim.hh"
 
@@ -31,6 +32,7 @@
 #include "arch/lvx/generated/lvx_stages.h"
 #include "arch/lvx/faults.hh"
 #include "arch/lvx/isa.hh"
+#include "arch/lvx/operands.hh"
 #include "arch/lvx/regs/int.hh"
 #include "arch/lvx/reg_operands.hh"
 #include "arch/lvx/regs/misc.hh"
@@ -54,6 +56,38 @@ namespace gem5
 {
 namespace LvxISA
 {
+
+// --- diagnostics --------------------------------------------------------------
+//
+// Where a behaviour helper was called from, for a panic.  A helper is handed
+// the BehaviorContext and nothing else, so the opcode and the syllable's PC are
+// all it can report -- and they are exactly what a bare "unknown intcomp code
+// 9" does not say.  This port has paid for that once already: a missing helper
+// used to `__builtin_trap()', SIGILL with no PC and no name, and three
+// investigations went to the wrong place before gdb named the frame
+// (behavior_rt.h, lvx_behavior_unimpl).  Everything below that aborts the
+// simulator now names the instruction it aborted on.
+//
+// Null where the description emits no row, and for Opcode__UNDEF, so the table
+// read is guarded.
+static const char *
+lvxMnemonic(unsigned opcode)
+{
+    if (opcode >= (unsigned)Opcode__NUM)
+        return "<out-of-range opcode>";
+    const char *mn = lvx_opcode_mnemonic[opcode];
+    return mn ? mn : "<no mnemonic>";
+}
+
+static std::string
+lvxWhere(const void *self)
+{
+    const BehaviorContext *ctx = static_cast<const BehaviorContext *>(self);
+    if (!ctx)
+        return "<no context>";
+    return csprintf("%s (opcode %u) at PC %#x", lvxMnemonic(ctx->opcode),
+                    ctx->opcode, ctx->instPC);
+}
 
 // --- small helpers over the gem5 ThreadContext --------------------------------
 
@@ -310,47 +344,45 @@ writeXrsCell(ThreadContext *tc, unsigned cell, uint64_t val)
 //
 // Outside a bundle writeLog is null and there is nothing to undo -- that is the
 // "plain writes" case, which is also how the event bodies run.
+//
+// The two kinds differ only in which file the pre-bundle value is read from,
+// so the list discipline -- first write wins, dedup by (kind, index), overflow
+// recorded rather than dropped -- is written once.  The vector kind is at XVR
+// granularity, which covers all three vector files: XBR is two cells of one XVR
+// and XCR is one, and both reach storage through writeXrsCell, so a cell write
+// logs the register containing it.
+static void
+logUndo(BehaviorContext *ctx, BundleWriteLog::UndoKind kind, unsigned index)
+{
+    BundleWriteLog *log = ctx->writeLog;
+    if (!log)
+        return;
+    for (unsigned i = 0; i < log->undoCount; i++)
+        if (log->undo[i].kind == kind && log->undo[i].index == index)
+            return;
+    if (log->undoCount >= BundleWriteLog::MaxUndo) {
+        log->undoOverflow = true;
+        return;
+    }
+    BundleWriteLog::Undo &u = log->undo[log->undoCount++];
+    u.kind = kind;
+    u.index = index;
+    if (kind == BundleWriteLog::UndoSfr)
+        u.old64 = readSfr(ctx->tc, index);
+    else
+        u.old256 = readXvr(ctx->tc, int(index));
+}
+
 static void
 logUndoSfr(BehaviorContext *ctx, unsigned idx)
 {
-    BundleWriteLog *log = ctx->writeLog;
-    if (!log)
-        return;
-    for (unsigned i = 0; i < log->undoCount; i++)
-        if (log->undo[i].kind == BundleWriteLog::UndoSfr
-            && log->undo[i].index == idx)
-            return;
-    if (log->undoCount >= BundleWriteLog::MaxUndo) {
-        log->undoOverflow = true;
-        return;
-    }
-    BundleWriteLog::Undo &u = log->undo[log->undoCount++];
-    u.kind = BundleWriteLog::UndoSfr;
-    u.index = idx;
-    u.old64 = readSfr(ctx->tc, idx);
+    logUndo(ctx, BundleWriteLog::UndoSfr, idx);
 }
 
-// The vector files at XVR granularity, which covers all three: XBR is two cells
-// of one XVR and XCR is one, and both reach it through writeXrsCell, so a cell
-// write logs the register containing it.
 static void
 logUndoVec(BehaviorContext *ctx, unsigned xvr)
 {
-    BundleWriteLog *log = ctx->writeLog;
-    if (!log)
-        return;
-    for (unsigned i = 0; i < log->undoCount; i++)
-        if (log->undo[i].kind == BundleWriteLog::UndoVec
-            && log->undo[i].index == xvr)
-            return;
-    if (log->undoCount >= BundleWriteLog::MaxUndo) {
-        log->undoOverflow = true;
-        return;
-    }
-    BundleWriteLog::Undo &u = log->undo[log->undoCount++];
-    u.kind = BundleWriteLog::UndoVec;
-    u.index = xvr;
-    u.old256 = readXvr(ctx->tc, int(xvr));
+    logUndo(ctx, BundleWriteLog::UndoVec, xvr);
 }
 
 // Undo every architectural write this bundle has made: ADR 0010's "a THROW
@@ -382,7 +414,8 @@ rollbackBundle(BehaviorContext *ctx)
             writeXvr(ctx->tc, int(u.index), u.old256);
             break;
           default:
-            panic("LVX: unknown undo kind %u", (unsigned)u.kind);
+            panic("LVX bundle at %#x: unknown undo kind %u for index %u",
+                  ctx->instPC, (unsigned)u.kind, u.index);
         }
     }
     for (unsigned i = log->count; i-- > 0; )
@@ -473,16 +506,6 @@ runPhase(BehaviorContext &ctx, unsigned opcode, BehaviorPhase phase,
     Behavior fn = lvxOpcodeBehavior(opcode, phase);
     if (fn)
         fn(&ctx, const_cast<OperandDecoded *>(decoded), nullptr);
-}
-
-Addr
-runInstruction(BehaviorContext &ctx, unsigned opcode,
-               const OperandDecoded *decoded)
-{
-    runPhase(ctx, opcode, BehaviorFetch, decoded);
-    runPhase(ctx, opcode, BehaviorExecute, decoded);
-    runPhase(ctx, opcode, BehaviorCommit, decoded);
-    return ctx.nextPC;
 }
 
 } // namespace LvxISA
@@ -662,8 +685,10 @@ void
 Behavior_operandToRegFile_SFR(void *self, unsigned /*stage*/, int /*rank*/,
                               int opnd_idx, int register_id)
 {
-    // TODO(#8+): system-register privilege-level write effects (register_write_
-    // effect / reg->write) are dropped for SE mode.
+    // No permission check and no owner-write effect: both belonged to the
+    // PL-ring model ADR 0008 retired, and the regenerated behaviour asks for
+    // neither.  What the write does need is an undo entry, so a trap later in
+    // the bundle can discard it (ADR 0010).
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     if (!(ctx->operands[opnd_idx].flags & AccessWrite))
         return;
@@ -676,8 +701,8 @@ Behavior_commitRegFiles(void * /*self*/)
 {
     // No-op: register/storage writes are applied immediately by the
     // operandToRegFile_* / writeToStorage_* helpers (we do not use a deferred
-    // commit queue). Bundle-level parallelism is provided by running all
-    // instructions' fetch, then execute, then commit phases (#9), not here.
+    // commit queue). Bundle-level parallelism comes from the head micro-op's
+    // operand snapshot (LvxStaticInst::prepareMicro), not from here.
 }
 
 int256_t
@@ -701,10 +726,12 @@ Behavior_readFromStorage_NPC(void *self, unsigned /*stage*/, unsigned offset,
 
 // Current privilege mode (PRV), the 2-bit Control storage that replaced the
 // PS.PL ring field: 3 = M, 0 = U, and nothing between (ADR 0001 implements M/U
-// only).  SE mode runs user code, so it reads U and a write is a no-op --
-// there is no M-mode firmware in the picture and nothing for a mode change to
-// transfer to.  The trap path that does change it is Gate B; when it lands, PRV
-// becomes a misc reg and these two stop being constants.
+// only).
+//
+// Real state on the ISA object, not the constant U these two once answered with:
+// Event: trap writes M and Event: return restores mstatus.MPP into it, and with
+// a no-op write both were silently discarded and in_machine_mode had nothing to
+// read.  It is not a misc reg because no CSR number names it.
 int256_t
 Behavior_readFromStorage_PRV(void *self, unsigned /*stage*/, unsigned offset,
                              unsigned extent, unsigned /*size*/)
@@ -728,7 +755,10 @@ Behavior_writeToStorage_PRV(void *self, unsigned /*stage*/, unsigned offset,
 
 // Compute Status (CS) — per-EXU status/mode bits (e.g. CS.XMF, set by the
 // register-buffer instructions). SE-mode user code observes none of it: reads
-// return 0 and writes are dropped, mirroring PS above.
+// return 0 and writes are dropped.  PRV above is the one control storage this
+// port makes real; CS is not modelled at all, which is part of why lvx_2's
+// extension accesses -- the ones that also update CS.XMF -- are kept off the
+// load/store queue (reg_operands.hh's `lsq').
 int256_t
 Behavior_readFromStorage_CS(void *self, unsigned /*stage*/, unsigned offset,
                             unsigned extent, unsigned /*size*/)
@@ -1063,7 +1093,8 @@ lvxSignExtend(uint64_t value, unsigned size)
 }
 
 static uint64_t
-lvxAtomicCompute(LvxAtomicOp op, uint64_t old, uint64_t operand, unsigned size)
+lvxAtomicCompute(const void *self, LvxAtomicOp op, uint64_t old,
+                 uint64_t operand, unsigned size)
 {
     switch (op) {
       case LvxAtomicOp::Add:  return old + operand;
@@ -1093,7 +1124,7 @@ lvxAtomicCompute(LvxAtomicOp op, uint64_t old, uint64_t operand, unsigned size)
         // reading both names admit.
         return old >= operand ? old - operand : 0;
     }
-    panic("LVX: unknown atomic operation");
+    panic("LVX: unknown atomic operation %d in %s", (int)op, lvxWhere(self));
 }
 
 static int256_t
@@ -1103,15 +1134,16 @@ lvxAtomicRmw(void *self, LvxAtomicOp op, uint64_t addr, int256_t byteMask,
     BehaviorContext *ctx = static_cast<BehaviorContext *>(self);
     unsigned size = lvxAccessSize(byteMask.words[0]);
     if (size > 8)
-        panic("LVX: %u-byte atomic read-modify-write is wider than the operation",
-              size);
+        panic("LVX: %u-byte atomic read-modify-write is wider than the "
+              "operation, in %s", size, lvxWhere(self));
 
     int256_t old = int256_zero;
     SETranslatingPortProxy proxy(ctx->tc);
     proxy.readBlob((Addr)addr, old.bytes, size);
 
     int256_t result =
-        int256_fromUInt64(lvxAtomicCompute(op, int256_toUInt64(old), operand, size));
+        int256_fromUInt64(lvxAtomicCompute(self, op, int256_toUInt64(old),
+                                           operand, size));
     proxy.writeBlob((Addr)addr, result.bytes, size);
     return old;
 }
@@ -1511,20 +1543,22 @@ Behavior_throw_MISALIGN(void *self, uint64_t addr, uint8_t size)
             ctx->bundlePC, cause, addr, ctx->syllable);
         return;
     }
-    // Still a panic rather than a delivered trap, and deliberately: a
-    // misaligned atomic faults from INSIDE a behaviour body, part way through a
-    // bundle whose earlier syllables have already written -- writes apply
-    // immediately here -- so delivering it needs ADR 0010's write buffer, which
-    // the execute trigger did not (it fires before any syllable runs).  Naming
-    // the architectural cause is what this can do correctly today; the delivery
-    // is a Fault on ctx->memFault once the buffer exists.
-    panic("LVX: misaligned atomic access to 0x%llx at PC 0x%llx: the address "
-          "must be a multiple of %u; cause %llu (%s), and SE mode has no "
-          "handler to divert the DMIS trap to",
+    // A panic only where there is nowhere to deliver to: outside a bundle (no
+    // write log, so nothing to undo and no executeMicro to return the fault to)
+    // or with mtvec still at its reset 0.  The trap itself is delivered above
+    // -- it became deliverable when the undo list landed -- so this is the
+    // no-handler case, and the diagnostic IS the architectural report for it.
+    // tests/lvx/diff/check_misalign.sh asserts on this wording; keep the
+    // "misaligned atomic access to 0x<addr>" phrase if it is ever reworded.
+    panic("LVX: misaligned atomic access to 0x%llx at PC 0x%llx (%s): the "
+          "address must be a multiple of %u; cause %llu (%s), and nothing "
+          "here can take the DMIS trap (%s)",
           (unsigned long long)addr, (unsigned long long)ctx->instPC,
-          (unsigned)size, (unsigned long long)cause,
+          lvxMnemonic(ctx->opcode), (unsigned)size, (unsigned long long)cause,
           cause == 6 ? "store/AMO address misaligned"
-                     : "load address misaligned");
+                     : "load address misaligned",
+          ctx->writeLog ? "mtvec holds no handler"
+                        : "not executing inside a bundle");
 }
 
 // mtvec's WARL: MODE is legal in {0, 1} -- direct and vectored -- and a vectored
@@ -2212,7 +2246,7 @@ Behavior_invalpfb(void * /*self*/)
 // the code order is the Modifier.yml `bcucond` member order (D* are 64-bit
 // tests, W* are 32-bit tests of the low word).
 bool
-Behavior_bcucond(void * /*self*/, uint8_t opnd1, uint64_t opnd2)
+Behavior_bcucond(void *self, uint8_t opnd1, uint64_t opnd2)
 {
     int64_t v = (int64_t)opnd2;
     switch (opnd1) {
@@ -2231,7 +2265,8 @@ Behavior_bcucond(void * /*self*/, uint8_t opnd1, uint64_t opnd2)
       case 12: return (int32_t)v == 0;   // WEQZ
       case 13: return (int32_t)v != 0;   // WNEZ
       default:
-        panic("LVX: unknown bcucond code %d", (int)opnd1);
+        panic("LVX: unknown bcucond code %d in %s", (int)opnd1,
+              lvxWhere(self));
     }
 }
 
@@ -2479,7 +2514,8 @@ Behavior_get(void * /*self*/, uint16_t /*sfr*/, uint64_t value)
 // Behavior_intcomp_NN_; the code order is the Modifier.yml `intcomp` member
 // order.  Signed vs unsigned per code; width per the _32/_64 entry point.
 static inline bool
-lvxIntcomp(int code, int64_t sa, int64_t sb, uint64_t ua, uint64_t ub)
+lvxIntcomp(const void *self, int code, int64_t sa, int64_t sb,
+           uint64_t ua, uint64_t ub)
 {
     switch (code) {
       case  0: return sa <  sb;             // LT
@@ -2494,32 +2530,34 @@ lvxIntcomp(int code, int64_t sa, int64_t sb, uint64_t ua, uint64_t ub)
       case  9: return sa >  sb;             // GT
       case 10: return ua <= ub;             // LEU
       case 11: return ua >  ub;             // GTU
-      default: panic("LVX: unknown intcomp code %d", code);
+      default: panic("LVX: unknown intcomp code %d in %s", code,
+                     lvxWhere(self));
     }
 }
 
 bool
-Behavior_intcomp_64(void * /*self*/, uint8_t code, uint64_t a, uint64_t b)
+Behavior_intcomp_64(void *self, uint8_t code, uint64_t a, uint64_t b)
 {
-    return lvxIntcomp(code, (int64_t)a, (int64_t)b, a, b);
+    return lvxIntcomp(self, code, (int64_t)a, (int64_t)b, a, b);
 }
 
 bool
-Behavior_intcomp_32(void * /*self*/, uint8_t code, uint64_t a, uint64_t b)
+Behavior_intcomp_32(void *self, uint8_t code, uint64_t a, uint64_t b)
 {
-    return lvxIntcomp(code, (int32_t)a, (int32_t)b, (uint32_t)a, (uint32_t)b);
+    return lvxIntcomp(self, code, (int32_t)a, (int32_t)b,
+                      (uint32_t)a, (uint32_t)b);
 }
 
 bool
-Behavior_intcomp_16(void * /*self*/, uint8_t code, uint16_t a, uint16_t b)
+Behavior_intcomp_16(void *self, uint8_t code, uint16_t a, uint16_t b)
 {
-    return lvxIntcomp(code, (int16_t)a, (int16_t)b, a, b);
+    return lvxIntcomp(self, code, (int16_t)a, (int16_t)b, a, b);
 }
 
 bool
-Behavior_intcomp_8(void * /*self*/, uint8_t code, uint8_t a, uint8_t b)
+Behavior_intcomp_8(void *self, uint8_t code, uint8_t a, uint8_t b)
 {
-    return lvxIntcomp(code, (int8_t)a, (int8_t)b, a, b);
+    return lvxIntcomp(self, code, (int8_t)a, (int8_t)b, a, b);
 }
 
 // The 128-bit compare (COMPQ): the operands arrive in a 256-bit container
@@ -2537,7 +2575,7 @@ Behavior_intcomp_8(void * /*self*/, uint8_t code, uint8_t a, uint8_t b)
 // 128-bit comparison out of 64-bit pieces and lvx-llvm did the same until it
 // was taught to emit COMPQ, which is what found this.
 bool
-Behavior_intcomp_128(void * /*self*/, uint8_t code, int256_t a, int256_t b)
+Behavior_intcomp_128(void *self, uint8_t code, int256_t a, int256_t b)
 {
     const int256_t as = int256_sx(a, 128), bs = int256_sx(b, 128);
     const int256_t au = int256_zx(a, 128), bu = int256_zx(b, 128);
@@ -2555,7 +2593,8 @@ Behavior_intcomp_128(void * /*self*/, uint8_t code, int256_t a, int256_t b)
       case  9: return s >  0;                          // GT
       case 10: return u <= 0;                          // LEU
       case 11: return u >  0;                          // GTU
-      default: panic("LVX: unknown intcomp code %d", code);
+      default: panic("LVX: unknown intcomp code %d in %s", code,
+                     lvxWhere(self));
     }
 }
 
@@ -2563,7 +2602,7 @@ Behavior_intcomp_128(void * /*self*/, uint8_t code, int256_t a, int256_t b)
 // a test of one lane against zero, the same eight tests as bcucond's D*
 // group, at the lane's width.
 static inline bool
-lvxLanecond(int code, int64_t v)
+lvxLanecond(const void *self, int code, int64_t v)
 {
     switch (code) {
       case 0: return v <  0;          // LTZ
@@ -2574,32 +2613,33 @@ lvxLanecond(int code, int64_t v)
       case 5: return v != 0;          // NEZ
       case 6: return (v & 1) != 0;    // ODD
       case 7: return (v & 1) == 0;    // EVEN
-      default: panic("LVX: unknown lanecond code %d", code);
+      default: panic("LVX: unknown lanecond code %d in %s", code,
+                     lvxWhere(self));
     }
 }
 
 bool
-Behavior_lanecond_8(void * /*self*/, uint8_t code, uint8_t lane)
+Behavior_lanecond_8(void *self, uint8_t code, uint8_t lane)
 {
-    return lvxLanecond(code, (int8_t)lane);
+    return lvxLanecond(self, code, (int8_t)lane);
 }
 
 bool
-Behavior_lanecond_16(void * /*self*/, uint8_t code, uint16_t lane)
+Behavior_lanecond_16(void *self, uint8_t code, uint16_t lane)
 {
-    return lvxLanecond(code, (int16_t)lane);
+    return lvxLanecond(self, code, (int16_t)lane);
 }
 
 bool
-Behavior_lanecond_32(void * /*self*/, uint8_t code, uint32_t lane)
+Behavior_lanecond_32(void *self, uint8_t code, uint32_t lane)
 {
-    return lvxLanecond(code, (int32_t)lane);
+    return lvxLanecond(self, code, (int32_t)lane);
 }
 
 bool
-Behavior_lanecond_64(void * /*self*/, uint8_t code, uint64_t lane)
+Behavior_lanecond_64(void *self, uint8_t code, uint64_t lane)
 {
-    return lvxLanecond(code, (int64_t)lane);
+    return lvxLanecond(self, code, (int64_t)lane);
 }
 
 // DTOUCHL, the cache-line prefetch: a hint with no architectural effect, and
@@ -2614,11 +2654,12 @@ Behavior_MEM_dtouchl(void * /*self*/, uint64_t /*address*/)
 // intcomp's first 8 codes) and the operand width (codes 0-7 = double/64-bit,
 // 8-15 = word/32-bit, i.e. code & 8 selects width, code & 7 selects relation).
 bool
-Behavior_ccbcomp(void * /*self*/, uint8_t code, uint64_t a, uint64_t b)
+Behavior_ccbcomp(void *self, uint8_t code, uint64_t a, uint64_t b)
 {
     if (code & 8)
-        return lvxIntcomp(code & 7, (int32_t)a, (int32_t)b, (uint32_t)a, (uint32_t)b);
-    return lvxIntcomp(code & 7, (int64_t)a, (int64_t)b, a, b);
+        return lvxIntcomp(self, code & 7, (int32_t)a, (int32_t)b,
+                          (uint32_t)a, (uint32_t)b);
+    return lvxIntcomp(self, code & 7, (int64_t)a, (int64_t)b, a, b);
 }
 
 // Tail-mask lane predicate (TAILD).  opnd1 is the `lanecount` modifier code, so
@@ -2636,11 +2677,12 @@ Behavior_ccbcomp(void * /*self*/, uint8_t code, uint64_t a, uint64_t b)
 // Note .V128 asks for 128 lanes but the destination is one GPR, so the behavior
 // only ever offers 64 lanes and .V128 comes out equal to .V64.
 bool
-Behavior_tailcomp(void * /*self*/, uint8_t lanecount, uint64_t index,
+Behavior_tailcomp(void *self, uint8_t lanecount, uint64_t index,
                   uint8_t lane, uint64_t bound)
 {
     if (lanecount > 7)
-        panic("LVX: unknown lanecount code %d", lanecount);
+        panic("LVX: unknown lanecount code %d in %s", lanecount,
+              lvxWhere(self));
     if (lane >= (1u << lanecount))
         return false;
     return (uint128_t)index + lane < (uint128_t)bound;

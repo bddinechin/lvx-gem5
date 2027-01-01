@@ -2,7 +2,9 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — minimal BaseISA implementation to reach a first link.
+ * The BaseISA implementation: the misc-reg (SRS) file, the privilege and
+ * trigger state, the hardware-loop fetch redirect, and the per-thread pool of
+ * bundle-execution contexts the syllables of a bundle share.
  */
 
 #include "arch/lvx/isa.hh"
@@ -153,7 +155,7 @@ ISA::fetchRedirect(PCStateBase &next_pc) const
     // CPU never calls fetchRedirect, and Minor's caller is the hardware-loop
     // redirect specialised with loop-buffer capture and replay.  The check is
     // in executeMicro now and raises an LvxTrapFault (faults.hh), which both
-    // CPU models invoke.  matchingExecuteTrigger below is still the query.
+    // CPU models invoke.  matchingExecuteTrigger above is still the query.
     if (!misc_reg::hwloop::enabled(readMiscRegNoEffect(misc_reg::MLVXLOOP)))
         return false;
     if (next_pc.instAddr() != readMiscRegNoEffect(misc_reg::LE))

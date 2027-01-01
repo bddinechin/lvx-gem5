@@ -25,18 +25,25 @@ class ExecContext;
 namespace LvxISA
 {
 
-// Max operand slots addressed by a single instruction's bodies (observed max
-// opnd_idx is 5; round up for headroom).
+// Operand SLOTS a single instruction's bodies address, which is NOT the same
+// bound as static_inst.hh's MaxOperandsPerInst: that one sizes decoded[], the
+// operand FIELDS the decoder extracts (at most 6 in either core's table), while
+// a body also stages intermediates in slots of its own and reaches opnd_idx 8.
+// Both have headroom and neither is exported by a back end; the decoded[] one
+// is checked against the description at build time (operands.c), this one is
+// not, because nothing in the description states it -- the slot indices are a
+// property of the emitted bodies.
 inline constexpr unsigned MaxOperands = 16;
 
 // Operand-slot access flags (our own values; only the WRITE bit is inspected,
-// to decide whether a destination slot is committed to its register).
+// to decide whether a destination slot is committed to its register -- the READ
+// bit is recorded by operandRead and read by nothing, which is why there is no
+// third flag: the "unmodified" one this once declared was never set either).
 enum OperandFlags : unsigned
 {
-    AccessNone       = 0,
-    AccessRead       = 1u << 0,
-    AccessWrite      = 1u << 1,
-    AccessUnmodified = 1u << 2,
+    AccessNone  = 0,
+    AccessRead  = 1u << 0,
+    AccessWrite = 1u << 1,
 };
 
 // One operand slot: the staged 256-bit value plus its access flags. Sources are
@@ -48,14 +55,6 @@ struct OperandSlot
     unsigned flags;
 };
 
-// The per-instruction execution context. This is what the generated bodies see
-// as `void *this`. It is deliberately a plain aggregate so it can live on the
-// stack of LvxStaticInst::execute (#9).
-//
-// VLIW note: register writes take effect in the commit phase. To get bundle
-// parallel semantics (#9) run every instruction's FETCH, then every
-// instruction's EXECUTE, then every instruction's COMMIT — each instruction
-// keeps its own context, so all sources are read before any result is written.
 // Conditional execution within a bundle.
 //
 // GUARD occupies a BCU slot and evaluates a predicate; its immediate is a mask
@@ -159,7 +158,11 @@ struct BundleWriteLog
     // most one memory writer per bundle, so a bundle holding a faulting atomic
     // holds no store -- and the atomic's alignment check is emitted ahead of its
     // MEM_atomic_* call, so it faults before writing.
-    enum UndoKind : unsigned char { UndoSfr, UndoVec, UndoVecQ, UndoVecD };
+    // Two kinds, not four: the vector undo is at XVR granularity whatever
+    // view wrote it (an XBR or XCR write is a write of cells of one XVR), so
+    // the narrower kinds this once declared were never produced and never
+    // restored -- they would have reached rollbackBundle's default panic.
+    enum UndoKind : unsigned char { UndoSfr, UndoVec };
     struct Undo
     {
         UndoKind kind;
@@ -219,6 +222,16 @@ enum MemPhase
     MemComplete,
 };
 
+// The per-syllable execution context.  This is what the generated bodies see as
+// `void *this`, and it is deliberately a plain aggregate: one per issue slot
+// lives in the bundle's BundleExec (below), which lives on the ISA object
+// because the decode cache shares one StaticInst between every address holding
+// the same bundle encoding.
+//
+// Register writes take effect in the commit phase, but the bundle's parallel
+// READ semantics do not come from that -- they come from the head micro-op
+// running every syllable's FETCH phase into these contexts before any syllable
+// executes (LvxStaticInst::prepareMicro).
 struct BehaviorContext
 {
     ThreadContext *tc = nullptr;
@@ -370,18 +383,13 @@ struct BundleExec
 
 // Run one behavior phase (fetch/execute/commit) of `opcode` against `ctx`.
 // `decoded` holds the instruction's extracted operand fields (filled by the
-// Layer C operand decoder, #9). Missing bodies (e.g. pseudo-opcodes) are no-ops.
+// Layer C operand decoder, operands.c). Missing bodies (e.g. pseudo-opcodes)
+// are no-ops.
 void runPhase(BehaviorContext &ctx, unsigned opcode, BehaviorPhase phase,
               const OperandDecoded *decoded);
 
 // Undo every architectural write this bundle has made (BundleWriteLog above).
 void rollbackBundle(BehaviorContext *ctx);
-
-// Convenience: run fetch+execute+commit for a single standalone instruction and
-// return the resulting next PC. (Bundles are orchestrated phase-by-phase by #9
-// instead of calling this per instruction.)
-Addr runInstruction(BehaviorContext &ctx, unsigned opcode,
-                    const OperandDecoded *decoded);
 
 } // namespace LvxISA
 } // namespace gem5

@@ -43,6 +43,7 @@
 
 #include "arch/lvx/generated/lvx_enums.h"
 #include "arch/lvx/generated/lvx_reservations.h"
+#include "arch/lvx/operands.hh"
 #include "arch/lvx/static_inst.hh"
 #include "base/logging.hh"
 
@@ -111,8 +112,13 @@ lvxCheckBundleResources(const SubInst *subInsts, unsigned numSubInsts)
         const unsigned have = lvx_resource_availability[r];
         if (used[r] <= have)
             continue;
-        // Which classes made it up is the next question a bundler author
-        // asks, and is the bundle's identity here, so spell them out.
+        // Which instructions made it up is the next question a bundler author
+        // asks, and is the bundle's identity here, so spell them out: the
+        // mnemonic and the scheduling class it resolved to, per syllable.  The
+        // mnemonic is what makes the line actionable -- there is no PC to
+        // report (this runs on the decode-cache miss path, which is
+        // address-independent by construction), so the instructions are all
+        // there is to name the bundle by.
         std::string classes;
         for (unsigned i = 0; i < numSubInsts; ++i) {
             const unsigned opcode = subInsts[i].opcode;
@@ -123,6 +129,11 @@ lvxCheckBundleResources(const SubInst *subInsts, unsigned numSubInsts)
                 continue;
             if (!classes.empty())
                 classes += ' ';
+            const char *mn = lvx_opcode_mnemonic[opcode];
+            if (mn) {
+                classes += mn;
+                classes += ':';
+            }
             classes += lvx_scheduling_name[sched];
         }
         if (lvxStrictBundles()) {

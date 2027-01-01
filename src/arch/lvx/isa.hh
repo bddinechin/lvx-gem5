@@ -2,7 +2,9 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — minimal BaseISA implementation to reach a first link.
+ * The BaseISA implementation: the misc-reg (SRS) file, the privilege and
+ * trigger state, the hardware-loop fetch redirect, and the per-thread pool of
+ * bundle-execution contexts the syllables of a bundle share.
  */
 
 #ifndef __ARCH_LVX_ISA_HH__
@@ -59,10 +61,6 @@ class ISA : public BaseISA
     unsigned _bundleInUse = 0;
     unsigned _bundleCur = 0;
 
-    // The eight Sdtrig triggers.  tselect selects one and tdata1/tdata2 are
-    // windows onto it (misc_reg::trigger); the shim's readSfr/writeSfr do the
-    // windowing, because the generated behaviour reaches CSRs through
-    // readMiscRegNoEffect and never through readMiscReg.
     // Current privilege, the 2-bit PRV Control storage: 3 = M, 0 = U, nothing
     // between (ADR 0001 implements M/U only).  Real state rather than the
     // constant U it was, because Event: trap writes M and Event: return
@@ -83,6 +81,11 @@ class ISA : public BaseISA
   private:
     RemoteGDB *_debugger = nullptr;
     PendingWatch _pendingWatch;
+
+    // The eight Sdtrig triggers.  tselect selects one and tdata1/tdata2 are
+    // windows onto it (misc_reg::trigger); the shim's readSfr/writeSfr do the
+    // windowing, because the generated behaviour reaches CSRs through
+    // readMiscRegNoEffect and never through readMiscReg.
     std::array<Trigger, misc_reg::trigger::NumTriggers> triggers;
 
   public:
@@ -203,10 +206,6 @@ class ISA : public BaseISA
         return _bundleExec[_bundleCur];
     }
 
-    // One of that context's accesses has completed.  Releases the slot once
-    // the bundle has none left and is no longer executing; a retired bundle
-    // cannot be squashed -- retirement happens AT commit -- so completion is
-    // the only way out and a slot cannot leak.
     // One of the executing bundle's accesses has been retired ahead of its
     // response: its snapshot must survive until that access completes.
     void retainBundleExec() { _bundleExec[_bundleCur].retained++; }
@@ -236,6 +235,7 @@ class ISA : public BaseISA
             return;
         }
     }
+
     using Params = LvxISAParams;
 
     ISA(const Params &p);

@@ -108,9 +108,9 @@ struct LvxRegDeps
     // It is also what routing loads through MinorCPU's load/store queue needs
     // at *decode* -- marking the instruction isMemRef() and finding the
     // sub-instruction holding the access, both before any behaviour has run.
-    // That is still ahead: the shim's Behavior_MEM_load is a synchronous
-    // SETranslatingPortProxy read, so no memory request reaches the cache
-    // hierarchy and the D-cache's counters are all zero.
+    // Whether a given access actually takes that route is `lsq' below; the
+    // ones that do not keep the functional SETranslatingPortProxy path, which
+    // reaches memory without the hierarchy seeing a request.
     unsigned char        mem;
     // Whether the opcode transfers control, i.e. writes NPC. `xfer' cannot
     // answer this -- its 0 means both "transfers in ID" and "does not

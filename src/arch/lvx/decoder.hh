@@ -2,10 +2,10 @@
  * LVX ISA support for gem5.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * DRAFT (Phase 1) — stub decoder to reach a first link. The real Layer C
- * decoder (task #9) accumulates syllables to the bundle's parallel bit,
- * reassembles IMMX extensions, decodes each instruction via the MDS-generated
- * Decode.c, and builds LvxStaticInsts.
+ * The Layer C decoder: accumulate syllables to the bundle's parallel bit, then
+ * hand the bundle to LvxStaticInst, which splits it by steering, reassembles
+ * the IMMX extensions and decodes each instruction via the MDS-generated
+ * Decode.c.  Bundles are cached by their bytes (see defaultCache below).
  */
 
 #ifndef __ARCH_LVX_DECODER_HH__

@@ -1009,6 +1009,21 @@ LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
                                                   sizeof(be.ctx[i].memData));
             std::memcpy(be.ctx[i].memData.bytes,
                         pkt->getConstPtr<uint8_t>(), n);
+            // What the packet delivered into this completion's context.  The
+            // same instruction's responses are byte-identical with retirement
+            // on and off, so a difference HERE is the packet reaching the
+            // wrong context, and a difference only in the register afterwards
+            // is the write being misdirected.  LVXD separates those two.
+            if (debug::LvxBundle) {
+                std::ostringstream ds;
+                ds << "LVXD pc=" << std::hex << be.base << " mi=" << std::dec
+                   << mi << " addr=" << std::hex << pkt->getAddr()
+                   << " size=" << std::dec << pkt->getSize() << " d=";
+                for (unsigned k = 0; k < n; k++)
+                    ds << std::hex << std::setw(2) << std::setfill('0')
+                       << (unsigned)be.ctx[i].memData.bytes[k];
+                DPRINTF(LvxBundle, "%s\n", ds.str().c_str());
+            }
         }
         be.ctx[i].xc = xc;
         be.ctx[i].memPhase = MemComplete;

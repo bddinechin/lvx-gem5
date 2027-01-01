@@ -247,6 +247,23 @@ class LvxMinorCPU(BaseMinorCPU, LvxCPU):
     # behaviour and does not make it correct.  WAW is therefore not the
     # mechanism, or not all of it.  Do not re-enable on a reading of the code
     # alone: the bar is s132 correct at 31 plus TSVC2's four cells.
+    #
+    # ROOT-CAUSED on 2027-01-01, and it was not WAW -- which is exactly what
+    # "the wrong hash CHANGED but stayed wrong" was saying.  canRetireMemRef
+    # gated on inst->inLSQ under the comment "only something already sent",
+    # but inLSQ is set when the request is PUSHED, before translation.  A
+    # split (line-crossing) load retired between its two fragments'
+    # translations is still in the `requests' queue, and when a branch then
+    # squashes its stream, tryToSendToTransfers ABORTS the request --
+    # completing it skipped, carrying the packet's untouched allocate()
+    # buffer.  The in-order path discards such an instruction; retirement had
+    # already committed it, so the unfilled buffer was read as data.  The
+    # destination came back holding a freed std::string, "pu.execute.lsq".
+    # Fixed by LSQ::instPastAbortPoint (the request must have left `requests'
+    # and not be skipped), with a panic in completeRetiredMemRefs so the
+    # silent form cannot return.  Still 0: the fix is written, the gate above
+    # is unchanged, and it has not been built or measured.
+    # docs/iss-memory-level-parallelism.md Sec.8 has the trace.
     executeMaxRetiredMemRefs = 0
     # Deliberately permissive. Two LSU slots issue per cycle, and a load
     # shadow means several accesses in flight at once -- an uncached load is

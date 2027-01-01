@@ -691,6 +691,18 @@ class LSQ : public Named
      *  popResponse is called */
     LSQRequestPtr findResponse(MinorDynInstPtr inst);
 
+    /** Is this instruction's request past the point where
+     *  tryToSendToTransfers could still abort it?  A request waiting in
+     *  `requests' has not been handed to the memory system, and that
+     *  function aborts one whose instruction is from a squashed stream --
+     *  completing it SKIPPED, with an unfilled packet.  Once the request is
+     *  in `transfers' the abort can no longer happen (it is guarded by
+     *  hasPacketsInMemSystem) and any completion carries real data.
+     *  Execute::canRetireMemRef needs this because retiring COMMITS the
+     *  load, after which the squash it would have been discarded by can no
+     *  longer discard it. */
+    bool instPastAbortPoint(MinorDynInstPtr inst);
+
     /** Sanity check and pop the head response */
     void popResponse(LSQRequestPtr response);
 

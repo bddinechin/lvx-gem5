@@ -1836,6 +1836,29 @@ Execute::canRetireMemRef(const MinorDynInstPtr &inst, ThreadID thread_id)
     if (!inst->isMemRef() || !inst->inLSQ)
         return false;
 
+    /* And inLSQ is NOT "sent": it is set when the request is PUSHED, before
+     *  translation.  A request still awaiting translation can be aborted by
+     *  tryToSendToTransfers -- completed SKIPPED, carrying the untouched
+     *  allocate() buffer -- when its instruction turns out to belong to a
+     *  squashed stream.  The in-order path then discards the instruction, so
+     *  that unfilled packet is never read; retirement has already COMMITTED
+     *  it, so completeRetiredMemRefs reads it as data and writes 32 bytes of
+     *  uninitialised heap into a register.
+     *
+     *  That is measured, not argued: a split (line-crossing) load at
+     *  pc=0x1040c was retired between its two fragments' translations, the
+     *  stream then advanced 197->198, and the load's destination came back
+     *  holding a freed std::string ("pu.execute.lsq").  It is also why the
+     *  write-after-write interlock below changed the wrong hash without
+     *  fixing it: WAW was never the mechanism.
+     *
+     *  A split load is what exposes it -- a single request's one translation
+     *  finishes in the tick it starts, leaving no window -- but the hole is
+     *  the premise, not the fragment count.  See
+     *  docs/iss-memory-level-parallelism.md Sec.8. */
+    if (!lsq.instPastAbortPoint(inst))
+        return false;
+
     /* Being discarded, or answered already -- the in-order path deals with
      *  both, and in the second case costs nothing anyway. */
     if (inst->id.streamSeqNum != ex_info.streamSeqNum)
@@ -2022,6 +2045,14 @@ Execute::completeRetiredMemRefs(ThreadID thread_id, BranchData &branch)
 
         if (!response)
             break;
+
+        /* canRetireMemRef now retires only a request past its abort point, so
+         *  a SKIPPED one cannot reach here.  Before that gate it could, and
+         *  the result was a silent wrong answer -- the packet's untouched
+         *  allocate() buffer read as data.  Loud, therefore, not defensive. */
+        panic_if(response->skippedMemAccess(),
+            "%s: retired mem ref %s completed with a skipped request: its"
+            " packet was never filled", name(), *inst);
 
         Fault fault = NoFault;
         BranchData no_branch;

@@ -1509,6 +1509,33 @@ LSQ::stepStoreBuffer()
     storeBuffer.step();
 }
 
+bool
+LSQ::instPastAbortPoint(MinorDynInstPtr inst)
+{
+    /* Still queued for issue: tryToSendToTransfers may yet abort it.  That
+     *  abort is what made retirement compute wrong answers -- it completes
+     *  the request with the packet's untouched allocate() buffer, which
+     *  completeMicro then reads as data. */
+    for (unsigned int i = 0; i < requests.occupiedSpace(); i++) {
+        if (requests.at(i)->inst->id == inst->id)
+            return false;
+    }
+
+    for (unsigned int i = 0; i < transfers.occupiedSpace(); i++) {
+        LSQRequestPtr request = transfers.at(i);
+
+        if (request->inst->id == inst->id) {
+            /* Already aborted, so its packet holds nothing.  The in-order
+             *  path discards such an instruction; retirement must not take
+             *  it on and write its destination. */
+            return !request->skippedMemAccess();
+        }
+    }
+
+    /* Not in either queue: nothing to wait for, and nothing to trust. */
+    return false;
+}
+
 LSQ::LSQRequestPtr
 LSQ::findResponse(MinorDynInstPtr inst)
 {

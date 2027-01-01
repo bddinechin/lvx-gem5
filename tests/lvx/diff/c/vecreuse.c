@@ -14,13 +14,23 @@
  * HONEST LIMIT: this program does NOT reproduce that defect, and it was
  * checked rather than assumed.  With the feature forced on
  * (LVX_MINOR_PARAMS=executeMaxRetiredMemRefs=31, LVX_CPU=minor) it returns
- * the same answer at N=64/REPS=8 and at N=256/REPS=64.  What does reproduce is
- * TSVC2's s132 built whole-file at -O3 and linked hosted, which engages the
- * LVX software pipeliner; the optimize attribute below gets vector code but
- * evidently not the same register reuse, and this matrix offers no -O3 cell.
- * So this is COVERAGE for a shape nothing else here covers, not a gate for
- * that bug.  The reproducer is recorded in
- * lvx-csw/docs/iss-memory-level-parallelism.md.
+ * the same answer at N=64/REPS=8 and at N=256/REPS=64.  So this is COVERAGE
+ * for a shape nothing else here covers, not a gate for that bug.
+ *
+ * WHY it does not reproduce, now that the defect is root-caused (2027-01-01,
+ * lvx-gem5 8681d0ff2e): not the register reuse this file was written for, and
+ * not the software pipeliner either -- an earlier version of this comment
+ * guessed the pipeliner and was wrong.  The defect needs a load whose access
+ * CROSSES A CACHE LINE, because only a split request has a second translation,
+ * and that second translation is the only window in which a retired load could
+ * still be aborted.  Here `aa' is 32-byte aligned and N is a power of two, so
+ * the vectorized aa[1][i-1] loads land on 32-byte boundaries and never split.
+ * In the hosted -O3 build they land at offset 40 of a 64-byte line (40 + 32 =
+ * 72) and do.  The -O3 cell this matrix lacks was a real gap too, but it was
+ * the second one, not the first.
+ *
+ * The reproducer is ../retire_depth.c, gated by ../check_retire_depth.sh, and
+ * the analysis is in lvx-csw/docs/iss-memory-level-parallelism.md Sec.8.
  *
  * The answer is the result row's BIT PATTERNS folded to a byte, not a
  * comparison of doubles: one wrong lane must change it, and a tolerance would

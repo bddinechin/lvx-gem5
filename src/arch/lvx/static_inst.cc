@@ -700,6 +700,8 @@ LvxStaticInst::prepareMicro(ExecContext *xc, unsigned mi) const
         be.n = numSubInsts;
         be.live = true;
         be.finished = false;
+        DPRINTF(LvxBundle, "LVXS pc=%#x slot=%u retained=%u inuse=%u\n",
+                base, isa->currentSlot(), be.retained, isa->retainedCount());
         for (unsigned k = 0; k < numSubInsts; k++)
             runPhase(be.ctx[k], subInsts[k].opcode, BehaviorFetch,
                      subInsts[k].decoded);
@@ -984,6 +986,9 @@ LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
     panic_if(be.base != xc->pcState().instAddr(),
              "LVX completeMicro: slot is for bundle %#x, completing %#x",
              be.base, xc->pcState().instAddr());
+    DPRINTF(LvxBundle, "LVXC pc=%#x mi=%u slot=%u retained=%u inuse=%u\n",
+            be.base, mi, isa->completingSlot(), be.retained,
+            isa->retainedCount());
     const unsigned i = microOrder[mi];
     // prepareMicro is not called again: the snapshot is the one initiateMicro
     // took, and re-running the head's fetch phase here would read registers

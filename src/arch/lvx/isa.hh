@@ -210,6 +210,15 @@ class ISA : public BaseISA
     // response: its snapshot must survive until that access completes.
     void retainBundleExec() { _bundleExec[_bundleCur].retained++; }
 
+    // For instrumentation only: which slot each rule picks, and how many are
+    // retained.  The pool's behaviour is inferred from an ordering rule, and
+    // these are what let a trace show the rule's choices rather than its
+    // premises.
+    unsigned currentSlot() const { return _bundleCur; }
+    unsigned retainedCount() const { return _bundleInUse; }
+    unsigned completingSlot() const
+    { return _bundleInUse ? _bundleOrder[0] : _bundleCur; }
+
     // That access has completed.  Releases the slot once the bundle has none
     // retained and is no longer executing.  A retired access cannot be
     // squashed -- retirement happens AT commit -- so completion is the only

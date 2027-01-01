@@ -175,6 +175,26 @@ class Scoreboard : public Named
     bool instReadsDestsOf(MinorDynInstPtr inst, MinorDynInstPtr writer,
         ThreadContext *thread_context);
 
+    /** Does inst WRITE a register that a retired memory reference has still
+     *  to write?  canInstIssue examines sources only -- correct for an
+     *  in-order machine, where writes land in commit order, and exactly what
+     *  retiring a load ahead of its response breaks: the load's write arrives
+     *  AFTER a younger one and clobbers it.  This is that missing
+     *  write-after-write interlock, asked only when executeMaxRetiredMemRefs
+     *  is on, so a configuration without retirement keeps in-order writes and
+     *  needs no WAW check at all. */
+    bool destsAwaitUnpredictableWrite(MinorDynInstPtr inst,
+        ThreadContext *thread_context);
+
+    /** Do inst and writer have a destination in common?  Asked before
+     *  retiring writer ahead of its response: an instruction that has already
+     *  issued will commit and write before the response lands, and the
+     *  retired load's own write would then clobber it.  The issue-stage
+     *  interlock stops younger writers from starting; this covers one already
+     *  under way. */
+    bool instWritesDestsOf(MinorDynInstPtr inst, MinorDynInstPtr writer,
+        ThreadContext *thread_context);
+
     /** Returns the exec sequence number of the most recent inst on
      *  which the given inst depends.  Useful for determining which
      *  inst must actually be committed before a dependent inst

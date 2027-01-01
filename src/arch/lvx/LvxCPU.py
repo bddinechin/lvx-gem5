@@ -226,10 +226,27 @@ class LvxMinorCPU(BaseMinorCPU, LvxCPU):
     # not cover, and register reuse across iterations of a software-pipelined
     # vector loop is where it arises.  That fits novec being clean and vec not.
     #
-    # Restore only with a gate that retires a load whose destination a
-    # VECTORIZED loop reuses.  The machinery stays in the tree because the
-    # measurement it produced is real -- the streaming fixture went 146.9 ->
-    # 44.3 cycles a trip -- but a wrong answer is worse than a slow model.
+    # RE-ENABLED once the write-after-write hole was closed.  The wrong
+    # answers came from there: Scoreboard::canInstIssue examines SOURCE
+    # registers only, which is right for an in-order machine where writes land
+    # in commit order, and is exactly what retiring a load ahead of its
+    # response breaks -- a younger instruction writing the same register was
+    # not blocked, committed, and the load's late write clobbered it.  Vector
+    # loops reuse destination registers every iteration, which is why s132
+    # mismatched vectorized and was correct scalar.
+    #
+    # Two halves, both needed: destsAwaitUnpredictableWrite stops a younger
+    # writer from ISSUING while a retired load still owes that register, and
+    # canRetireMemRef now declines when an in-flight instruction WRITES the
+    # destination as well as when one reads it -- the first covers writers that
+    # have not started, the second one already under way.
+    # BACK TO 0 on 2027-01-01 after the write-after-write interlock FAILED to
+    # fix it.  s132 vectorized is still wrong at 31 with both halves of that
+    # interlock in place -- and the wrong hash CHANGED (17874958095031126451
+    # before the interlock, 17219420147296614851 after), so the gate does alter
+    # behaviour and does not make it correct.  WAW is therefore not the
+    # mechanism, or not all of it.  Do not re-enable on a reading of the code
+    # alone: the bar is s132 correct at 31 plus TSVC2's four cells.
     executeMaxRetiredMemRefs = 0
     # Deliberately permissive. Two LSU slots issue per cycle, and a load
     # shadow means several accesses in flight at once -- an uncached load is

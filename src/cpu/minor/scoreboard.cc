@@ -235,6 +235,68 @@ Scoreboard::markUnpredictableDests(MinorDynInstPtr inst)
 }
 
 bool
+Scoreboard::instWritesDestsOf(MinorDynInstPtr inst, MinorDynInstPtr writer,
+    ThreadContext *thread_context)
+{
+    if (inst->isFault() || writer->isFault())
+        return false;
+
+    unsigned int num_mine = inst->staticInst->numDestRegs();
+    unsigned int num_theirs = writer->staticInst->numDestRegs();
+    auto *isa = thread_context->getIsaPtr();
+
+    /* Compared as scoreboard indices, as everything else here does: writer's
+     *  flatDestRegIdx was filled by markupInstDests at its issue, while inst
+     *  may not have issued, so its own are flattened here. */
+    for (unsigned int theirs = 0; theirs < num_theirs; theirs++) {
+        Index slot;
+
+        if (!findIndex(writer->flatDestRegIdx[theirs], slot))
+            continue;
+
+        for (unsigned int mine = 0; mine < num_mine; mine++) {
+            RegId reg = inst->staticInst->destRegIdx(mine).flatten(*isa);
+            Index my_slot;
+
+            if (findIndex(reg, my_slot) && my_slot == slot)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+Scoreboard::destsAwaitUnpredictableWrite(MinorDynInstPtr inst,
+    ThreadContext *thread_context)
+{
+    if (inst->isFault())
+        return false;
+
+    unsigned int num_dests = inst->staticInst->numDestRegs();
+    auto *isa = thread_context->getIsaPtr();
+
+    for (unsigned int dest_index = 0; dest_index < num_dests; dest_index++) {
+        RegId reg = inst->staticInst->destRegIdx(dest_index).flatten(*isa);
+        Index index;
+
+        /* numUnpredictableResults is non-zero only for a destination whose
+         *  writer cannot say when it will write -- which, under a fixed
+         *  assumed latency, means exactly a memory reference retired ahead of
+         *  its response (Execute::retireSentMemRefs marks it).  Writing the
+         *  same register before that lands would be overwritten by it. */
+        if (findIndex(reg, index) && numUnpredictableResults[index] != 0) {
+            DPRINTF(MinorScoreboard, "Inst: %s would write regIndex: %d which"
+                " a retired memory reference has still to write\n",
+                *inst, index);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
 Scoreboard::instReadsDestsOf(MinorDynInstPtr inst,
     MinorDynInstPtr writer, ThreadContext *thread_context)
 {

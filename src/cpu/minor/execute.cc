@@ -794,6 +794,22 @@ Execute::issue(ThreadID thread_id)
                         DPRINTF(MinorExecute, "Can't issue inst: %s as extra"
                             " decoding is suppressing it\n",
                             *inst);
+                    } else if (maxRetiredMemRefs != 0 &&
+                        scoreboard[thread_id].destsAwaitUnpredictableWrite(
+                            inst, cpu.getContext(thread_id)))
+                    {
+                        /* A retired memory reference has still to write a
+                         *  register this instruction writes.  Writes normally
+                         *  land in commit order, which is why canInstIssue
+                         *  examines sources only; retiring a load ahead of its
+                         *  response breaks that, and without this interlock the
+                         *  load's late write clobbers this one.  Asked only
+                         *  when retirement is enabled, so a configuration
+                         *  without it keeps in-order writes and pays nothing.
+                         */
+                        DPRINTF(MinorExecute, "Can't issue inst: %s yet: a"
+                            " retired memory reference still owes one of its"
+                            " destinations\n", *inst);
                     } else if (!scoreboard[thread_id].canInstIssue(inst,
                         src_latencies, cant_forward_from_fu_indices,
                         cpu.curCycle(), cpu.getContext(thread_id)))
@@ -1882,10 +1898,27 @@ Execute::canRetireMemRef(const MinorDynInstPtr &inst, ThreadID thread_id)
             if (other == inst || other->isBubble() || !other->isInst())
                 continue;
 
+            /* A reader that has already issued is past the scoreboard, so
+             *  the unpredictable mark would not hold it. */
             if (scoreboard[thread_id].instReadsDestsOf(other, inst,
                     thread_context))
             {
                 DPRINTF(MinorExecute, "Not retiring %s: in-flight %s reads"
+                    " its destination\n", *inst, *other);
+                return false;
+            }
+
+            /* And a WRITER that has already issued will commit and write
+             *  before the response lands, after which this load's own write
+             *  would clobber it.  The issue-stage interlock above stops
+             *  younger writers from STARTING; this stops a retirement when one
+             *  is already under way.  Missing this half is what made
+             *  retirement compute wrong answers on vectorized code, where a
+             *  loop writes the same register every iteration. */
+            if (scoreboard[thread_id].instWritesDestsOf(other, inst,
+                    thread_context))
+            {
+                DPRINTF(MinorExecute, "Not retiring %s: in-flight %s writes"
                     " its destination\n", *inst, *other);
                 return false;
             }

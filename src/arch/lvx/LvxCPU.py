@@ -206,7 +206,31 @@ class LvxMinorCPU(BaseMinorCPU, LvxCPU):
     # in flight (completeMicro re-runs the behaviour against the snapshot
     # initiateMicro took), and ISA::NumBundleExec is 32 -- these plus the
     # executing bundle.  Raising this needs that raised with it.
-    executeMaxRetiredMemRefs = 31
+    #
+    # OFF (0) since 2027-01-01: IT COMPUTES WRONG ANSWERS ON VECTORIZED CODE.
+    # TSVC2's s132 -- aa[0][i] = aa[1][i-1] + b[i] * c[1] -- reduced to a
+    # standalone and checked against a native x86 oracle:
+    #
+    #   native / novec either way / VEC with this at 0 : 8044339458831945603
+    #   VEC with this at 31                            : 17874958095031126451
+    #
+    # Neither the 28 tests/lvx/diff checks nor the 170 validation programs
+    # caught it: the former are hand-written assembly and the latter are
+    # mostly scalar, so nothing in either gate retires a load whose
+    # destination a vector loop reuses.
+    #
+    # Hypothesis, not yet proved: canRetireMemRef declines a retirement when
+    # an in-flight instruction READS the destination, but not when one WRITES
+    # it.  A younger write that commits before the response lands is then
+    # clobbered by the load's late write -- a write-after-write the guard does
+    # not cover, and register reuse across iterations of a software-pipelined
+    # vector loop is where it arises.  That fits novec being clean and vec not.
+    #
+    # Restore only with a gate that retires a load whose destination a
+    # VECTORIZED loop reuses.  The machinery stays in the tree because the
+    # measurement it produced is real -- the streaming fixture went 146.9 ->
+    # 44.3 cycles a trip -- but a wrong answer is worse than a slow model.
+    executeMaxRetiredMemRefs = 0
     # Deliberately permissive. Two LSU slots issue per cycle, and a load
     # shadow means several accesses in flight at once -- an uncached load is
     # 15 cycles and a bundle may issue every cycle. Sized so that the queues

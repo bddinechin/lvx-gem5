@@ -40,6 +40,28 @@
 #
 # Together: 146.9 -> 44.3 cycles a trip, concurrent fills 0.92 -> 3.26.
 #
+# BUT 44.3 IS A HISTORICAL FIGURE, NOT THE CURRENT ONE, and the difference is
+# the whole reason the streaming arm is reported rather than asserted.  Both
+# of those fixes need executeMaxRetiredMemRefs non-zero, and it is back to 0
+# (the wrong answer of 2027-01-01, root-caused and fixed in lvx-gem5
+# 8681d0ff2e but still not re-enabled).  Measured 2027-01-01 on this fixture:
+#
+#     depth  0   146.931     <- the default, and the original artefact exactly
+#     depth  2   144.281
+#     depth  8   146.931
+#     depth 31    70.142
+#
+# So at the DEFAULT this machine cannot express cross-bundle memory-level
+# parallelism at all, which matters to anyone measuring a transformation whose
+# mechanism IS that parallelism -- unfold, for one: the cycles would come back
+# "does not pay" and the reason would be the model, not the compiler.
+#
+# And even fully on it reaches 70, not 44.3.  The gap is the retirement gates
+# added since 44.3 was measured -- the in-flight reader scan, the
+# write-after-write writer scan, and instPastAbortPoint -- each of which
+# declines retirements the earlier figure took.  Do not plan against 44.3.
+# The non-monotonicity (8 is exactly 0, and worse than 2) is NOT explained.
+#
 # STILL SHORT of II, and knowingly.  The floor a real in-order VLIW with
 # non-blocking loads reaches here is DDR3's 12.8 B/cycle over 128 bytes, about
 # 10 cycles a trip.  What holds it at 44 is that a load whose CONSUMER is
@@ -101,7 +123,9 @@ assert_period "resident, 16 bundles x 1 load" issue_period.s 16 --defsym NOPAIR=
 
 got=$(period issue_period_stream.s)
 echo "note streaming, 9 bundles x (2 loads + addd): $got cycles/trip (schedule 9)"
-echo "     147 was the original artefact, 44.3 is where it stands, ~10 is the"
+echo "     147 is the original artefact AND the current default (retirement"
+echo "     is off); 70.1 is where executeMaxRetiredMemRefs=31 reaches today,"
+echo "     44.3 is historical and predates the retirement gates, ~10 is the"
 echo "     DDR3 bandwidth floor.  The rest needs the fixed-latency promise"
 echo "     withdrawn so a load with an in-flight consumer can retire too."
 

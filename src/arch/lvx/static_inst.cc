@@ -975,6 +975,15 @@ LvxStaticInst::completeMicro(PacketPtr pkt, ExecContext *xc,
     // one be executing.  Responses arrive in the order the LSQ was given
     // them, so the one completing is the oldest still waiting.
     BundleExec &be = isa->completingBundleExec();
+    // INSTRUMENTATION (2027-01-01): is the slot this completion got actually
+    // its own bundle's?  completingBundleExec answers "the oldest retained
+    // slot", which assumes retired accesses complete in retirement order AND
+    // that nothing else completes meanwhile.  prepareMicro has a be.live/base
+    // panic for exactly this class of error; completeMicro never calls it, so
+    // a wrong slot here is silent.
+    panic_if(be.base != xc->pcState().instAddr(),
+             "LVX completeMicro: slot is for bundle %#x, completing %#x",
+             be.base, xc->pcState().instAddr());
     const unsigned i = microOrder[mi];
     // prepareMicro is not called again: the snapshot is the one initiateMicro
     // took, and re-running the head's fetch phase here would read registers

@@ -16,6 +16,7 @@ from m5.objects.BaseTimingSimpleCPU import BaseTimingSimpleCPU
 from m5.objects.lvx_stages import (
     LVX_MAX_BUNDLE_ISSUE,
     LVX_MIN_TAKEN,
+    LVX_OUTSTANDING_LOADS,
     LVX_STAGE_E1,
     LVX_STAGE_E2,
     LVX_STAGE_E3,
@@ -261,10 +262,48 @@ class LvxMinorCPU(BaseMinorCPU, LvxCPU):
     # destination came back holding a freed std::string, "pu.execute.lsq".
     # Fixed by LSQ::instPastAbortPoint (the request must have left `requests'
     # and not be skipped), with a panic in completeRetiredMemRefs so the
-    # silent form cannot return.  Still 0: the fix is written, the gate above
-    # is unchanged, and it has not been built or measured.
+    # silent form cannot return.
     # docs/iss-memory-level-parallelism.md Sec.8 has the trace.
-    executeMaxRetiredMemRefs = 0
+    #
+    # ENABLED AT 31 on 2027-01-02, and the reason is FIDELITY rather than
+    # performance -- which is the framing both sessions argued past for two
+    # days.  CPUCore@interlocks is 1: the machine stalls a CONSUMER whose
+    # operand is not ready, rather than requiring the compiler to cover the
+    # latency.  A machine with interlocks and non-blocking loads does not
+    # stall COMMIT on a load nobody has read yet; that is what the load shadow
+    # is for, and a 15-cycle L1-bypass load would be pointless otherwise.  So
+    # 0 models a machine that blocks commit on every load's response, which is
+    # not the machine the description describes, and the cycle movements below
+    # are what a more faithful model SAYS rather than a cost to weigh against
+    # it.  The author's criterion is the same one: a loop's II must not differ
+    # from its iteration period on the ISS.
+    #
+    # 31 is the machine's outstanding-load capacity, stated by the author on
+    # 2027-01-02.  It was an invented number until then, and that -- not the
+    # cycles -- was what kept this at 0 after the gate passed: enabling it
+    # earlier would have shipped a constant nobody had written down.  It is
+    # now CPUCore@outstandingLoads, exported by BE/GEM5 as
+    # LVX_OUTSTANDING_LOADS: a micro-architectural fact belongs in the
+    # description, not in a simulator's configuration.  It sat here as a
+    # literal 31 for about an hour, which is the same defect this tree spent
+    # 2027-01-02 removing from the load-latency constants.
+    #
+    # The gate that was required, and was met: s132 vectorized CORRECT at 31
+    # across TSVC2's four cells, run by the lvx-gcc session on ISS bb7c07fe36
+    # with cc1 of 01-01 17:11, so depth was the only variable.  No MISMATCH in
+    # either arm; the two fp-1ulp rows (s4115 vec and novec) did not move.
+    #
+    # What it costs, per-loop medians over ~110 loops a cell, 10,000-cycle
+    # floor: double vec -0.10%, double novec -0.04%, float vec +0.57%, float
+    # novec +10.64% (p10 -0.6%, so nearly every loop).  Neutral at the median,
+    # strongly positive on a few long streaming kernels (s1251 -48.8%, and
+    # vtv/vpv/vpvtv around -30%, which are the elementwise vector kernels and
+    # so the independent-loads best case), consistently negative on scalar
+    # float.  p10-p90 spreads of 60-80 points make per-loop attribution unsafe.
+    # An earlier reading of this as "+6% on vectorized code" came from s132's
+    # four rows alone -- selection bias, s132 being the loop CHOSEN for being
+    # pathological.
+    executeMaxRetiredMemRefs = LVX_OUTSTANDING_LOADS
     # Deliberately permissive. Two LSU slots issue per cycle, and a load
     # shadow means several accesses in flight at once -- an uncached load is
     # 15 cycles and a bundle may issue every cycle. Sized so that the queues

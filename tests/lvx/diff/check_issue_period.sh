@@ -90,6 +90,39 @@
 # check_retire_depth.sh passes at depth 8.  Worth knowing before reading a
 # cycle number off any single depth on a synthetic fixture.
 #
+# THE REMAINING GAP IS NOT REACHED BY WITHDRAWING THE PROMISE, or at least not
+# cheaply, and the line below saying "the rest needs the fixed-latency promise
+# withdrawn" should be read as a hypothesis rather than a plan.  Measured
+# 2027-01-02 with executeMemRefsAssumeFixedLatency=False (which additionally
+# requires executeMemRefAddressLat=0, a fatal otherwise) at depth 31:
+#
+#   - the run does NOT complete.  3000s of wall budget produced no output at
+#     all, not even the resident arms;
+#   - it is NOT hung and NOT a livelock: CPU time is 89.98s of 90s wall, and
+#     simulated time advances -- 247,498,000 ticks after 45s of CPU;
+#   - 247k cycles is already MORE than this fixture's ENTIRE run at the default
+#     (146,749), and it had not finished.  So withdrawing the promise makes
+#     this fixture much slower in simulated time, which is the opposite
+#     direction from the ~10-cycle floor.
+#
+# That is consistent with the mechanism rather than surprising: without the
+# fixed-latency promise, markupInstDests marks a memory destination
+# UNPREDICTABLE at issue, so a CONSUMER cannot issue until the data actually
+# arrives.  More loads become retirable, and every load-use stalls.  Whether
+# the first outweighs the second is exactly what is unmeasured -- and on this
+# fixture, whose loop is two loads and an add, almost every load has an
+# immediate consumer, so it is the worst case for the trade rather than a
+# neutral probe of it.
+#
+# AN EARLIER VERSION OF THIS NOTE SAID THE MEASUREMENT COULD NOT BE TAKEN
+# BECAUSE THE RUNS WERE SLOW.  The conclusion was right and the reason was
+# asserted rather than established: `timeout' counts WALL CLOCK, and this
+# machine has spent 434 of 785 hours SUSPENDED (CLOCK_BOOTTIME against
+# CLOCK_MONOTONIC; /proc/uptime reports the boottime figure), so a killed job
+# here may have had a fraction of its budget in CPU.  Elapsed time is not a
+# measure of work on this machine.  A claim about PROGRESS wants CPU time or a
+# progress signal from the job -- never elapsed.
+#
 # STILL SHORT of II, and knowingly.  The floor a real in-order VLIW with
 # non-blocking loads reaches here is DDR3's 12.8 B/cycle over 128 bytes, about
 # 10 cycles a trip.  What holds it at 44 is that a load whose CONSUMER is
